@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Manifest, JS Syntax & Chromium Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate manifest.json
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const m = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+          if (m.manifest_version !== 3) throw new Error('Expected MV3');
+          if (!m.version || !m.background?.service_worker) throw new Error('Invalid manifest');
+          console.log('Manifest OK:', m.name, 'v' + m.version);
+          EOF
+
+      - name: Check JavaScript syntax across all extension files
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const os = require('os');
+          const path = require('path');
+          const { execFileSync } = require('child_process');
+          const classicDirs = new Set(['content']);
+          const dirs = ['background', 'content', 'downloader', 'offscreen', 'popup', 'batch', 'shared'];
+          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvdh-syntax-'));
+          let count = 0;
+          try {
+            for (const d of dirs) {
+              for (const f of fs.readdirSync(d)) {
+                if (!f.endsWith('.js')) continue;
+                const full = path.join(d, f);
+                const ext = classicDirs.has(d) ? '.js' : '.mjs';
+                const tmpFile = path.join(tmpDir, d + '_' + f.replace(/\.js$/, ext));
+                fs.copyFileSync(full, tmpFile);
+                execFileSync(process.execPath, ['--check', tmpFile], { stdio: 'inherit' });
+                count++;
+              }
+            }
+            console.log('Syntax OK for', count, 'JS files');
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          }
+          EOF
+
+      - name: Run 16-case automated suite in Headless Chrome
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
+          echo "Using browser: $CHROME_BIN"
+          node <<'EOF'
+          const http = require('http');
+          const fs = require('fs');
+          const path = require('path');
+          const { execFileSync } = require('child_process');
+          const root = process.cwd();
+          const mime = {
+            '.html': 'text/html; charset=utf-8',
+            '.js': 'application/javascript; charset=utf-8',
+            '.css': 'text/css; charset=utf-8',
+            '.json': 'application/json; charset=utf-8',
+            '.png': 'image/png',
+            '.svg': 'image/svg+xml'
+          };
+          const server = http.createServer((req, res) => {
+            const rel = decodeURIComponent((req.url || '/').split('?')[0]);
+            const filePath = path.resolve(root, '.' + rel);
+            if (!filePath.startsWith(root) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+              res.writeHead(404);
+              res.end('Not Found');
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': mime[path.extname(filePath)] || 'application/octet-stream' });
+            fs.createReadStream(filePath).pipe(res);
+          });
+          server.listen(0, '127.0.0.1', () => {
+            const port = server.address().port;
+            const url = 'http://127.0.0.1:' + port + '/tests/test-runner.html';
+            try {
+              const out = execFileSync(process.env.CHROME_BIN, [
+                '--headless=new',
+                '--no-sandbox',
+                '--disable-gpu',
+                '--disable-audio-output',
+                '--virtual-time-budget=30000',
+                '--dump-dom',
+                url
+              ], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+              const preMatch = out.match(/<pre id="output">([\s\S]*?)<\/pre>/);
+              const logText = preMatch ? preMatch[1] : out;
+              console.log(logText);
+              const summary = logText.match(/TEST_SUMMARY:\s*(\d+)\/(\d+)\s+PASSED,\s*(\d+)\s+FAILED/);
+              if (!summary || Number(summary[3]) !== 0 || Number(summary[1]) !== Number(summary[2])) {
+                console.error('Automated test suite failed!');
+                process.exitCode = 1;
+              }
+            } finally {
+              server.close();
+            }
+          });
+          EOF
