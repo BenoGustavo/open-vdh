@@ -1,0 +1,339 @@
+/* shared/design-system.css
+ * OpenVDH Studio Design System (inspired by Linear, Radix Colors & Raycast)
+ * - Dual theme: Obsidian Dark (default) & Studio Daylight Light ([data-theme="light"])
+ * - True elevation layers, hairline borders, specular highlights, tabular numbers,
+ *   consistent spacing, radii, typography, and accessible focus rings.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Elevation & Surfaces — Obsidian Carbon (zero muddy navy) */
+  --bg-canvas: #09090b;
+  --bg-subtle: #0e0f13;
+  --surface-1: #13141a;
+  --surface-2: #1a1c24;
+  --surface-3: #232632;
+  --surface-glass: rgba(19, 20, 26, 0.82);
+
+  /* Hairline Borders */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.2);
+
+  /* Typography Ink */
+  --text-primary: #f4f4f7;
+  --text-secondary: #9fa4b8;
+  --text-tertiary: #6a6f85;
+
+  /* Signature Brand Accent — Electric Indigo */
+  --accent: #6366f1;
+  --accent-hover: #4f46e5;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --accent-border: rgba(99, 102, 241, 0.42);
+  --accent-text: #a5b4fc;
+  --focus-ring: 0 0 0 3px rgba(99, 102, 241, 0.28);
+
+  /* Semantic Media Palette (Radix-inspired high-contrast dark tones) */
+  --hls-bg: rgba(168, 85, 247, 0.16);
+  --hls-border: rgba(168, 85, 247, 0.38);
+  --hls-text: #d8b4fe;
+  --hls-solid: #7c3aed;
+  --hls-solid-hover: #6d28d9;
+
+  --dash-bg: rgba(245, 158, 11, 0.15);
+  --dash-border: rgba(245, 158, 11, 0.38);
+  --dash-text: #fcd34d;
+  --dash-solid: #d97706;
+  --dash-solid-hover: #b45309;
+
+  --video-bg: rgba(16, 185, 129, 0.14);
+  --video-border: rgba(16, 185, 129, 0.36);
+  --video-text: #6ee7b7;
+
+  --audio-bg: rgba(6, 182, 212, 0.14);
+  --audio-border: rgba(6, 182, 212, 0.36);
+  --audio-text: #67e8f9;
+
+  --sub-bg: rgba(244, 63, 94, 0.14);
+  --sub-border: rgba(244, 63, 94, 0.36);
+  --sub-text: #fda4af;
+
+  --image-bg: rgba(59, 130, 246, 0.15);
+  --image-border: rgba(59, 130, 246, 0.36);
+  --image-text: #93c5fd;
+
+  /* Cloud / Google Drive Emerald-Teal */
+  --cloud-bg: rgba(20, 184, 166, 0.15);
+  --cloud-border: rgba(20, 184, 166, 0.42);
+  --cloud-text: #5eead4;
+  --cloud-solid: #0d9488;
+  --cloud-solid-hover: #0f766e;
+
+  /* Status Semantics */
+  --success: #10b981;
+  --success-bg: rgba(16, 185, 129, 0.14);
+  --success-border: rgba(16, 185, 129, 0.36);
+  --success-text: #6ee7b7;
+
+  --warn: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.13);
+  --warn-border: rgba(245, 158, 11, 0.36);
+  --warn-text: #fde68a;
+
+  --danger: #ef4444;
+  --danger-bg: rgba(239, 68, 68, 0.14);
+  --danger-border: rgba(239, 68, 68, 0.38);
+  --danger-text: #fca5a5;
+
+  /* Shadows & Specular Highlights */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+  /* Radii & Motion */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+  --ease: 160ms cubic-bezier(0.2, 0, 0, 1);
+
+  /* Typography */
+  --font-sans: Inter, "Segoe UI Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Ambient Page Glow */
+  --ambient-glow: radial-gradient(720px 320px at 50% -110px, rgba(99, 102, 241, 0.15), transparent 72%);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #f5f6fa;
+  --bg-subtle: #eef0f6;
+  --surface-1: #ffffff;
+  --surface-2: #f1f3f9;
+  --surface-3: #e5e8f2;
+  --surface-glass: rgba(255, 255, 255, 0.86);
+
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-default: rgba(15, 23, 42, 0.12);
+  --border-strong: rgba(15, 23, 42, 0.22);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-tertiary: #64748b;
+
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+  --accent-border: rgba(79, 70, 229, 0.34);
+  --accent-text: #4338ca;
+  --focus-ring: 0 0 0 3px rgba(79, 70, 229, 0.2);
+
+  --hls-bg: rgba(124, 58, 237, 0.1);
+  --hls-border: rgba(124, 58, 237, 0.26);
+  --hls-text: #6d28d9;
+
+  --dash-bg: rgba(217, 119, 6, 0.11);
+  --dash-border: rgba(217, 119, 6, 0.28);
+  --dash-text: #b45309;
+
+  --video-bg: rgba(5, 150, 105, 0.1);
+  --video-border: rgba(5, 150, 105, 0.26);
+  --video-text: #047857;
+
+  --audio-bg: rgba(8, 145, 178, 0.1);
+  --audio-border: rgba(8, 145, 178, 0.26);
+  --audio-text: #0e7490;
+
+  --sub-bg: rgba(225, 29, 72, 0.09);
+  --sub-border: rgba(225, 29, 72, 0.26);
+  --sub-text: #be123c;
+
+  --image-bg: rgba(37, 99, 235, 0.1);
+  --image-border: rgba(37, 99, 235, 0.26);
+  --image-text: #1d4ed8;
+
+  --cloud-bg: rgba(13, 148, 136, 0.11);
+  --cloud-border: rgba(13, 148, 136, 0.34);
+  --cloud-text: #0f766e;
+
+  --success-bg: rgba(5, 150, 105, 0.1);
+  --success-border: rgba(5, 150, 105, 0.3);
+  --success-text: #047857;
+
+  --warn-bg: rgba(217, 119, 6, 0.11);
+  --warn-border: rgba(217, 119, 6, 0.32);
+  --warn-text: #92400e;
+
+  --danger-bg: rgba(220, 38, 38, 0.09);
+  --danger-border: rgba(220, 38, 38, 0.3);
+  --danger-text: #b91c1c;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+
+  --ambient-glow: radial-gradient(760px 300px at 50% -120px, rgba(79, 70, 229, 0.09), transparent 72%);
+}
+
+/* Global Reset & Base */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.muted {
+  color: var(--text-secondary);
+}
+
+.tabular,
+.count,
+.scope-count,
+.tab-group-count,
+.count-badge,
+.bg-item-meta,
+.stat strong,
+#progress-percent,
+#scan-count,
+#batch-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp Studio Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: var(--radius-full);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+/* Accessible Focus Rings */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Shared SVG Icon Alignment */
+.ui-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+/* Shared Semantic Format Badges */
+.badge-hls {
+  background: var(--hls-bg);
+  color: var(--hls-text);
+  border: 1px solid var(--hls-border);
+}
+
+.badge-dash {
+  background: var(--dash-bg);
+  color: var(--dash-text);
+  border: 1px solid var(--dash-border);
+}
+
+.badge-video {
+  background: var(--video-bg);
+  color: var(--video-text);
+  border: 1px solid var(--video-border);
+}
+
+.badge-audio {
+  background: var(--audio-bg);
+  color: var(--audio-text);
+  border: 1px solid var(--audio-border);
+}
+
+.badge-subtitle {
+  background: var(--sub-bg);
+  color: var(--sub-text);
+  border: 1px solid var(--sub-border);
+}
+
+.badge-image {
+  background: var(--image-bg);
+  color: var(--image-text);
+  border: 1px solid var(--image-border);
+}
+
+/* Shared Toast Notification */
+.toast {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  padding: 8px 15px;
+  border-radius: var(--radius-full);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-lg), var(--inset-highlight);
+  backdrop-filter: blur(12px);
+  z-index: 200;
+  max-width: calc(100vw - 24px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: toastIn 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
