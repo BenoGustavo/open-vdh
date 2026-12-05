@@ -1,0 +1,47 @@
+name: Bug Report
+description: Reportar um erro na detecção, download, mux MP4 ou integração com Google Drive
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: O que aconteceu?
+      description: Descreva o problema de forma clara.
+      placeholder: Ex.: Ao baixar um lote em 1 ZIP, o arquivo retornou HTTP 403...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versão do OpenVDH
+      placeholder: Ex.: v3.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Navegador
+      options:
+        - Google Chrome
+        - Microsoft Edge
+        - Brave
+        - Opera / Vivaldi / Outro Chromium
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1. Abrir a página...
+        2. Clicar em...
+        3. Erro exibido: ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Mensagem de erro / _relatorio_openvdh.txt (opcional)
+      description: Cole a mensagem do tooltip, console ou relatório do ZIP (remova tokens/cookies pessoais).
+      render: text

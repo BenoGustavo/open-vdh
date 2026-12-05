@@ -1,0 +1,19 @@
+name: Feature Request
+description: Sugerir uma nova funcionalidade ou melhoria para o OpenVDH
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Qual problema ou necessidade isso resolve?
+      placeholder: Ex.: Gostaria de poder filtrar vídeos por resolução mínima...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solução sugerida
+      placeholder: Descreva como você imagina o recurso funcionando no Pop-up, Lote ou Downloader.
+    validations:
+      required: true
