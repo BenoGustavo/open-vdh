@@ -1,0 +1,1141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>OpenVDH v2.0 Full Automated Verification Suite</title>
+</head>
+<body>
+  <pre id="output">RUNNING...</pre>
+  <script type="module">
+    import {
+      parseContentRangeTotal,
+      parseContentDispositionFilename,
+      classifyMedia,
+      detectMediaSignature,
+      sanitizeFilename,
+      buildSuggestedFilename,
+      formatBytes,
+      formatDuration,
+      buildCliCommands
+    } from '../shared/media-utils.js';
+
+    import {
+      parseAttributeList,
+      sequenceToIv,
+      parseHexIv,
+      parseM3U8
+    } from '../shared/hls-parser.js';
+
+    import {
+      parseIsoDuration,
+      expandDashTemplate,
+      parseMPD
+    } from '../shared/dash-parser.js';
+
+    import {
+      vttToSrt,
+      mergeVttChunks
+    } from '../shared/subtitle-utils.js';
+
+    import {
+      makeBox,
+      makeFullBox,
+      concatU8,
+      buildAvcStsdBox,
+      buildAacStsdBox,
+      createMp4FromTracks,
+      extractTracksFromMp4,
+      mergeMp4VideoAudio
+    } from '../shared/mp4-muxer.js';
+
+    import {
+      parseSpsDimensions,
+      demuxMpegTs,
+      remuxTsToMp4
+    } from '../shared/ts-remuxer.js';
+
+    import {
+      HlsDownloadEngine,
+      DualTrackDownloadJob
+    } from '../downloader/hls-engine.js';
+
+    import {
+      allocateRuleId,
+      applyTabHeaderRule,
+      applyDownloadUrlHeaderRule,
+      applyBackgroundHeaderRule,
+      removeHeaderRule
+    } from '../shared/dnr-rules.js';
+
+    import {
+      extractMediaFromHtml,
+      extractCandidateUrlsFromHtmlText,
+      isLikelyDisguisedPlayerUrl,
+      parseUrlBatchInput,
+      pickBestVariant
+    } from '../shared/page-crawler.js';
+
+    import {
+      crc32Bytes,
+      ZipBuilder
+    } from '../shared/zip-builder.js';
+
+    import {
+      normalizeMediaFormat,
+      collectFormatCounts,
+      collectHostCounts,
+      filterAndSortMedia,
+      buildFilteredZipFilename
+    } from '../shared/popup-filters.js';
+
+    import {
+      extractDriveFolderId,
+      buildGoogleOAuthUrl,
+      parseOAuthFragment,
+      parseDriveRangeHeader,
+      ensureDriveFolderPath,
+      uploadBlobToGoogleDrive
+    } from '../shared/gdrive-client.js';
+
+    const results = [];
+    const suiteKeepAlive = setInterval(() => {}, 10);
+
+    function assert(condition, message) {
+      if (!condition) throw new Error(`Assertion failed: ${message}`);
+    }
+
+    function assertEq(actual, expected, message) {
+      const a = JSON.stringify(actual);
+      const e = JSON.stringify(expected);
+      if (a !== e) throw new Error(`${message} | expected ${e}, got ${a}`);
+    }
+
+    async function test(name, fn) {
+      document.getElementById('output').textContent = `RUNNING: ${name}`;
+      try {
+        await fn();
+        results.push({ name, passed: true });
+      } catch (err) {
+        results.push({ name, passed: false, error: err?.stack || err?.message || String(err) });
+      }
+    }
+
+    // ---------- Binary Synthetic Builders for Real MP4 / fMP4 / MPEG-TS Tests ----------
+
+    // Real H.264 High Profile 1920x1080 SPS NAL unit (120x68 macroblocks = 1920x1088, bottom crop = 4*2 = 8 -> 1920x1080)
+    // Encoded cleanly by a tiny bitwriter so we can generate 100% standards-compliant SPS for any WxH!
+    class BitWriter {
+      constructor() { this.bits = []; }
+      writeBits(val, n) {
+        for (let i = n - 1; i >= 0; i--) this.bits.push((val >>> i) & 1);
+      }
+      writeUE(val) {
+        const codeNum = val + 1;
+        const len = Math.floor(Math.log2(codeNum));
+        for (let i = 0; i < len; i++) this.bits.push(0);
+        this.writeBits(codeNum, len + 1);
+      }
+      toBytes() {
+        while (this.bits.length % 8 !== 0) this.bits.push(0);
+        const out = new Uint8Array(this.bits.length / 8);
+        for (let i = 0; i < out.length; i++) {
+          let b = 0;
+          for (let j = 0; j < 8; j++) b = (b << 1) | this.bits[i * 8 + j];
+          out[i] = b;
+        }
+        return out;
+      }
+    }
+
+    function buildSyntheticSps(width, height) {
+      const mbsW = Math.ceil(width / 16);
+      const mbsH = Math.ceil(height / 16);
+      const cropRight = (mbsW * 16 - width) / 2;
+      const cropBottom = (mbsH * 16 - height) / 2;
+
+      const bw = new BitWriter();
+      bw.writeBits(0x67, 8); // NAL header: ref=3, type=7 (SPS)
+      bw.writeBits(66, 8);   // Baseline profile_idc = 66
+      bw.writeBits(0xc0, 8); // constraint_set0+1
+      bw.writeBits(31, 8);   // level 3.1
+      bw.writeUE(0);         // seq_parameter_set_id
+      bw.writeUE(0);         // log2_max_frame_num_minus4
+      bw.writeUE(0);         // pic_order_cnt_type
+      bw.writeUE(0);         // log2_max_pic_order_cnt_lsb_minus4
+      bw.writeUE(1);         // max_num_ref_frames
+      bw.writeBits(0, 1);    // gaps_in_frame_num_value_allowed_flag
+      bw.writeUE(mbsW - 1);  // pic_width_in_mbs_minus1
+      bw.writeUE(mbsH - 1);  // pic_height_in_map_units_minus1
+      bw.writeBits(1, 1);    // frame_mbs_only_flag = 1
+      bw.writeBits(1, 1);    // direct_8x8_inference_flag = 1
+      if (cropRight > 0 || cropBottom > 0) {
+        bw.writeBits(1, 1);
+        bw.writeUE(0);          // cropLeft
+        bw.writeUE(cropRight);  // cropRight
+        bw.writeUE(0);          // cropTop
+        bw.writeUE(cropBottom); // cropBottom
+      } else {
+        bw.writeBits(0, 1);
+      }
+      bw.writeBits(0, 1); // vui_parameters_present_flag = 0
+      bw.writeBits(1, 1); // rbsp_stop_one_bit
+      return bw.toBytes();
+    }
+
+    function buildAdtsFrame(payloadBytes, freqIdx = 3 /* 48000 Hz */, chanCfg = 2) {
+      const frameLen = 7 + payloadBytes.byteLength;
+      const out = new Uint8Array(frameLen);
+      out[0] = 0xff;
+      out[1] = 0xf1; // MPEG-4, Layer 0, no CRC
+      out[2] = ((1) << 6) | ((freqIdx & 0x0f) << 2) | ((chanCfg >>> 2) & 0x01); // profile AAC-LC (2-1=1)
+      out[3] = ((chanCfg & 0x03) << 6) | ((frameLen >>> 11) & 0x03);
+      out[4] = (frameLen >>> 3) & 0xff;
+      out[5] = ((frameLen & 0x07) << 5) | 0x1f;
+      out[6] = 0xfc;
+      out.set(payloadBytes, 7);
+      return out;
+    }
+
+    function encodePesTimestamp(val, markerPrefix) {
+      const b = new Uint8Array(5);
+      b[0] = (markerPrefix << 4) | (((val / 536870912) & 0x07) << 1) | 1;
+      b[1] = (val / 4194304) & 0xff;
+      b[2] = (((val / 16384) & 0x7f) << 1) | 1;
+      b[3] = (val / 128) & 0xff;
+      b[4] = ((val & 0x7f) << 1) | 1;
+      return b;
+    }
+
+    function wrapPes(streamId, pts, dts, payload) {
+      const hasDts = dts !== null && dts !== pts;
+      const ptsDtsFlags = hasDts ? 3 : 2;
+      const optHeaderLen = hasDts ? 10 : 5;
+      const header = new Uint8Array(9 + optHeaderLen);
+      header[0] = 0x00; header[1] = 0x00; header[2] = 0x01; header[3] = streamId;
+      header[6] = 0x80;
+      header[7] = ptsDtsFlags << 6;
+      header[8] = optHeaderLen;
+      header.set(encodePesTimestamp(pts, hasDts ? 0x03 : 0x02), 9);
+      if (hasDts) header.set(encodePesTimestamp(dts, 0x01), 14);
+      return concatU8([header, payload]);
+    }
+
+    function packetizeTs(pid, data, ccState) {
+      const packets = [];
+      let off = 0;
+      let first = true;
+      while (off < data.byteLength) {
+        const pkt = new Uint8Array(188);
+        pkt.fill(0xff);
+        pkt[0] = 0x47;
+        pkt[1] = (first ? 0x40 : 0x00) | ((pid >>> 8) & 0x1f);
+        pkt[2] = pid & 0xff;
+        const cc = (ccState[pid] || 0) & 0x0f;
+        ccState[pid] = (cc + 1) & 0x0f;
+
+        const remaining = data.byteLength - off;
+        if (remaining >= 184) {
+          pkt[3] = 0x10 | cc;
+          pkt.set(data.subarray(off, off + 184), 4);
+          off += 184;
+        } else {
+          // Use adaptation field stuffing so payload ends cleanly at byte 188
+          const stuffTotal = 184 - remaining;
+          pkt[3] = 0x30 | cc;
+          pkt[4] = stuffTotal - 1;
+          if (stuffTotal >= 2) pkt[5] = 0x00;
+          pkt.set(data.subarray(off), 4 + stuffTotal);
+          off = data.byteLength;
+        }
+        packets.push(pkt);
+        first = false;
+      }
+      return concatU8(packets);
+    }
+
+    function buildSyntheticTsStream() {
+      const cc = {};
+      // PAT: pointer(0) + table_id(0) + section_len(13) + tsid(1) + ver/cur + sec/last + prog1 -> PMT PID 0x1000 + CRC(4)
+      const pat = new Uint8Array([
+        0x00, 0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00,
+        0x00, 0x01, 0xf0, 0x00, // prog 1 -> PID 0x1000
+        0x00, 0x00, 0x00, 0x00
+      ]);
+      // PMT: prog 1, PCR=0x0100, H.264(0x1B) PID 0x0100, AAC(0x0F) PID 0x0101
+      const pmt = new Uint8Array([
+        0x00, 0x02, 0xb0, 0x17, 0x00, 0x01, 0xc1, 0x00, 0x00,
+        0xe1, 0x00, 0xf0, 0x00,
+        0x1b, 0xe1, 0x00, 0xf0, 0x00, // H.264 -> PID 0x0100
+        0x0f, 0xe1, 0x01, 0xf0, 0x00, // AAC -> PID 0x0101
+        0x00, 0x00, 0x00, 0x00
+      ]);
+
+      const sc4 = new Uint8Array([0, 0, 0, 1]);
+      const sps = buildSyntheticSps(1920, 1080);
+      const pps = new Uint8Array([0x68, 0xce, 0x3c, 0x80]);
+      const idr = new Uint8Array([0x65, 0x88, 0x84, 0x00, 0x11, 0x22, 0x33]);
+      const pFrame = new Uint8Array([0x41, 0x9a, 0x10, 0x20, 0x30]);
+      const bFrame = new Uint8Array([0x01, 0x9e, 0xaa, 0xbb]);
+
+      const vPes0 = wrapPes(0xe0, 90000, 90000, concatU8([sc4, sps, sc4, pps, sc4, idr]));
+      const vPes1 = wrapPes(0xe0, 96000, 93000, concatU8([sc4, pFrame])); // CTS = +3000
+      const vPes2 = wrapPes(0xe0, 93000, 96000, concatU8([sc4, bFrame])); // CTS = -3000
+
+      const aPayloads = [
+        new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]),
+        new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1d]),
+        new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1e]),
+        new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1f])
+      ];
+      const aPes0 = wrapPes(0xc0, 90000, 90000, concatU8([buildAdtsFrame(aPayloads[0]), buildAdtsFrame(aPayloads[1])]));
+      const aPes1 = wrapPes(0xc0, 93840, 93840, concatU8([buildAdtsFrame(aPayloads[2]), buildAdtsFrame(aPayloads[3])]));
+
+      return {
+        tsBytes: concatU8([
+          packetizeTs(0x0000, pat, cc),
+          packetizeTs(0x1000, pmt, cc),
+          packetizeTs(0x0100, vPes0, cc),
+          packetizeTs(0x0101, aPes0, cc),
+          packetizeTs(0x0100, vPes1, cc),
+          packetizeTs(0x0100, vPes2, cc),
+          packetizeTs(0x0101, aPes1, cc)
+        ]),
+        sps,
+        pps,
+        aPayloads
+      };
+    }
+
+    function buildSyntheticFmp4({ handlerType, trackId, timescale, width, height, stsdBox, fragments }) {
+      const ftyp = makeBox('ftyp', new TextEncoder().encode('isom\0\0\x02\0isomiso6dash'));
+      // Minimal moov with tkhd + mdhd + hdlr + minf/stbl/stsd + mvex/trex
+      const mvhdBuf = new Uint8Array(96);
+      new DataView(mvhdBuf.buffer).setUint32(12, 1000);
+      new DataView(mvhdBuf.buffer).setUint32(92, trackId + 1);
+      const mvhd = makeFullBox('mvhd', 0, 0, mvhdBuf);
+
+      const tkhdBuf = new Uint8Array(80);
+      const tkDv = new DataView(tkhdBuf.buffer);
+      tkDv.setUint32(8, trackId);
+      tkDv.setUint32(72, (width || 0) << 16);
+      tkDv.setUint32(76, (height || 0) << 16);
+      const tkhd = makeFullBox('tkhd', 0, 3, tkhdBuf);
+
+      const mdhdBuf = new Uint8Array(20);
+      new DataView(mdhdBuf.buffer).setUint32(8, timescale);
+      const mdhd = makeFullBox('mdhd', 0, 0, mdhdBuf);
+
+      const hdlr = makeFullBox('hdlr', 0, 0, concatU8([new Uint8Array(4), new TextEncoder().encode(handlerType), new Uint8Array(13)]));
+      const stbl = makeBox('stbl', stsdBox);
+      const minf = makeBox('minf', stbl);
+      const mdia = makeBox('mdia', mdhd, hdlr, minf);
+      const trak = makeBox('trak', tkhd, mdia);
+
+      const trexBuf = new Uint8Array(20);
+      const txDv = new DataView(trexBuf.buffer);
+      txDv.setUint32(0, trackId);
+      txDv.setUint32(4, 1);
+      txDv.setUint32(8, fragments[0]?.samples[0]?.duration || 1000);
+      const trex = makeFullBox('trex', 0, 0, trexBuf);
+      const mvex = makeBox('mvex', trex);
+      const moov = makeBox('moov', mvhd, trak, mvex);
+
+      const parts = [ftyp, moov];
+      let seq = 1;
+      for (const frag of fragments) {
+        const mfhdBuf = new Uint8Array(4);
+        new DataView(mfhdBuf.buffer).setUint32(0, seq++);
+        const mfhd = makeFullBox('mfhd', 0, 0, mfhdBuf);
+
+        const tfhdBuf = new Uint8Array(4);
+        new DataView(tfhdBuf.buffer).setUint32(0, trackId);
+        const tfhd = makeFullBox('tfhd', 0, 0x020000, tfhdBuf); // default-base-is-moof
+
+        const tfdtBuf = new Uint8Array(4);
+        new DataView(tfdtBuf.buffer).setUint32(0, frag.baseDecodeTime || 0);
+        const tfdt = makeFullBox('tfdt', 0, 0, tfdtBuf);
+
+        // trun with data_offset + duration + size + flags + cts (version 1 signed)
+        const trunFlags = 0x000001 | 0x000100 | 0x000200 | 0x000400 | 0x000800;
+        const makeTrun = (dataOffsetVal) => {
+          const buf = new Uint8Array(8 + frag.samples.length * 16);
+          const dv = new DataView(buf.buffer);
+          dv.setUint32(0, frag.samples.length);
+          dv.setInt32(4, dataOffsetVal);
+          let off = 8;
+          for (const s of frag.samples) {
+            dv.setUint32(off, s.duration); off += 4;
+            dv.setUint32(off, s.data.byteLength); off += 4;
+            dv.setUint32(off, s.isSync ? 0x02000000 : 0x01010000); off += 4;
+            dv.setInt32(off, s.cts || 0); off += 4;
+          }
+          return makeFullBox('trun', 1, trunFlags, buf);
+        };
+
+        const dummyMoof = makeBox('moof', mfhd, makeBox('traf', tfhd, tfdt, makeTrun(0)));
+        const exactDataOffset = dummyMoof.byteLength + 8; // moof size + mdat header(8)
+        const realMoof = makeBox('moof', mfhd, makeBox('traf', tfhd, tfdt, makeTrun(exactDataOffset)));
+        const mdat = makeBox('mdat', ...frag.samples.map((s) => s.data));
+        parts.push(realMoof, mdat);
+      }
+
+      return concatU8(parts);
+    }
+
+    // ==================== 0. REAL H.264 -> MPEG-TS -> MP4 -> CHROMIUM <video> TEST ====================
+
+    await test('Chromium native <video> decodes our remuxed TS->MP4 & dual-track merged MP4 cleanly', async () => {
+      // Deterministic 320x240 H.264 Baseline Annex-B keyframe (SPS + PPS + IDR)
+      const h264B64 = 'AAAAAWdCwA2MaBQfJuAhoCDwiEagAAAAAWjOPIAAAAABZbgABAU///4Ioo+OAAIAkcAAjJuTk5OTk5OTk5OTk5OTk5OTk5Ot1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111114';
+      const rawBin = atob(h264B64);
+      const realIdrFrame = new Uint8Array(rawBin.length);
+      for (let i = 0; i < rawBin.length; i++) realIdrFrame[i] = rawBin.charCodeAt(i);
+
+      // Valid silent AAC-LC stereo 48kHz raw frame payload (6 bytes)
+      const silentAac = new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]);
+
+      const cc = {};
+      const pat = new Uint8Array([0, 0, 0xb0, 0x0d, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0, 0, 0, 0, 0]);
+      const pmt = new Uint8Array([
+        0, 2, 0xb0, 0x17, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0,
+        0x1b, 0xe1, 0, 0xf0, 0,
+        0x0f, 0xe1, 0x01, 0xf0, 0,
+        0, 0, 0, 0
+      ]);
+
+      const tsParts = [packetizeTs(0x0000, pat, cc), packetizeTs(0x1000, pmt, cc)];
+      for (let i = 0; i < 2; i++) {
+        tsParts.push(packetizeTs(0x0100, wrapPes(0xe0, 90000 + i * 3000, 90000 + i * 3000, realIdrFrame), cc));
+      }
+      for (let i = 0; i < 2; i++) {
+        tsParts.push(packetizeTs(0x0101, wrapPes(0xc0, 90000 + i * 1920, 90000 + i * 1920, buildAdtsFrame(silentAac)), cc));
+      }
+
+      const decodeInChromeMedia = async (blob, tag = 'video') => {
+        const u8 = new Uint8Array(await blob.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+        const mime = tag === 'audio' ? 'audio/mp4' : 'video/mp4';
+        const dataUrl = `data:${mime};base64,${btoa(bin)}`;
+
+        const el = document.createElement(tag);
+        el.muted = true;
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => resolve({ ok: false, reason: 'timeout', ready: el.readyState }), 20000);
+          el.onloadeddata = () => {
+            clearTimeout(timer);
+            resolve({
+              ok: true,
+              width: el.videoWidth || 0,
+              height: el.videoHeight || 0,
+              duration: Number(el.duration.toFixed(3)),
+              readyState: el.readyState
+            });
+          };
+          el.onerror = () => {
+            clearTimeout(timer);
+            resolve({ ok: false, code: el.error?.code, message: el.error?.message });
+          };
+          el.src = dataUrl;
+        });
+      };
+
+      // 1) Remux MPEG-TS -> MP4, split into separate Video & Audio MP4s, and re-merge via mergeMp4VideoAudio
+      const remuxedBlob = remuxTsToMp4(concatU8(tsParts));
+      const splitTracks = extractTracksFromMp4(new Uint8Array(await remuxedBlob.arrayBuffer()));
+      const onlyVideoBlob = createMp4FromTracks([splitTracks.find((t) => t.handlerType === 'vide')]);
+      const onlyAudioBlob = createMp4FromTracks([splitTracks.find((t) => t.handlerType === 'soun')]);
+      const [onlyVideoU8, onlyAudioU8] = await Promise.all([
+        onlyVideoBlob.arrayBuffer().then((b) => new Uint8Array(b)),
+        onlyAudioBlob.arrayBuffer().then((b) => new Uint8Array(b))
+      ]);
+      const reMergedBlob = mergeMp4VideoAudio(onlyVideoU8, onlyAudioU8);
+
+      // 2) Decode ALL THREE in parallel inside Chrome's native <video> & <audio> media stack!
+      const [d1, dAudio, d2] = await Promise.all([
+        decodeInChromeMedia(remuxedBlob, 'video'),
+        decodeInChromeMedia(onlyAudioBlob, 'audio'),
+        decodeInChromeMedia(reMergedBlob, 'video')
+      ]);
+
+      assertEq(d1.ok, true, `Chrome <video> decoded TS->MP4 (${JSON.stringify(d1)})`);
+      assertEq(d1.width, 320, 'TS->MP4 width=320');
+      assertEq(d1.height, 240, 'TS->MP4 height=240');
+      assertEq(d1.duration, 0.067, 'TS->MP4 duration=0.067s');
+      assert(d1.readyState >= 2, `TS->MP4 readyState=${d1.readyState}`);
+
+      assertEq(dAudio.ok, true, `Chrome <audio> decoded AAC MP4 (${JSON.stringify(dAudio)})`);
+      assertEq(dAudio.duration, 0.043, 'AAC MP4 duration=0.043s (2048/48000)');
+
+      assertEq(d2.ok, true, `Chrome <video> decoded merged Video+Audio MP4 (${JSON.stringify(d2)})`);
+      assertEq(d2.width, 320, 'Merged MP4 width=320');
+      assertEq(d2.height, 240, 'Merged MP4 height=240');
+      assert(d2.readyState >= 2, `Merged MP4 readyState=${d2.readyState}`);
+    });
+
+    // ==================== 1. v1.0 REGRESSION TESTS ====================
+
+    await test('media-utils: Content-Range, Content-Disposition, classifyMedia (incl. subtitles) & templates', () => {
+      assertEq(parseContentRangeTotal('bytes 0-65535/52428800'), 52428800, '206 total');
+      assertEq(
+        parseContentDispositionFilename("attachment; filename=\"a.mp4\"; filename*=UTF-8''v%C3%ADdeo%20legal.mp4"),
+        'vídeo legal.mp4',
+        'RFC 5987 UTF-8'
+      );
+      assertEq(classifyMedia({ url: 'https://cdn.test/m.m3u8', contentType: 'application/vnd.apple.mpegurl' })?.type, 'hls', 'HLS');
+      assertEq(classifyMedia({ url: 'https://proxy.test/watch?file=index.m3u8&t=1' })?.type, 'hls', 'HLS inside query param');
+      assertEq(classifyMedia({ url: 'https://rr1.googlevideo.com/videoplayback?itag=22&mime=video/mp4', contentType: 'video/mp4', contentLength: '25000000' })?.format, 'MP4', 'progressive Blogger/GoogleVideo MP4 allowed');
+      // Extensionless progressive GoogleVideo / Blogger videoplayback URL (even with empty contentType)
+      assertEq(
+        classifyMedia({ url: 'https://rr5---sn-abc.googlevideo.com/videoplayback?expire=9999&itag=22&mime=video%2Fmp4' })?.format,
+        'MP4',
+        'extensionless progressive GoogleVideo MP4 recognized'
+      );
+      assertEq(
+        classifyMedia({ url: 'https://rr5---sn-abc.googlevideo.com/videoplayback?expire=9999&itag=248&sq=12' }),
+        null,
+        'YouTube sq= chunk still filtered'
+      );
+      assertEq(classifyMedia({ url: 'https://rr1.googlevideo.com/videoplayback?itag=248&range=0-65535', contentType: 'video/webm', contentLength: '65536' }), null, 'YouTube range= chunk filtered');
+      assertEq(classifyMedia({ url: 'https://cdn.test/m.mpd', contentType: 'application/dash+xml' })?.type, 'dash', 'DASH');
+      assertEq(classifyMedia({ url: 'https://cdn.test/pt.vtt', contentType: 'text/vtt' })?.category, 'subtitle', 'VTT subtitle');
+      assertEq(classifyMedia({ url: 'https://cdn.test/seg01.m4s', contentType: 'video/iso.segment', contentLength: '200000' }), null, 'ignores m4s');
+      assertEq(classifyMedia({ url: 'https://cdn.test/seg01.ts', contentType: 'video/mp2t', contentLength: '300000' }), null, 'ignores small ts');
+      assertEq(sanitizeFilename('CON', 'mp4'), 'CON_media.mp4', 'Windows reserved guard');
+      assertEq(
+        buildSuggestedFilename({
+          pageTitle: 'Aula: Teste',
+          url: 'https://cdn.example.com/v.m3u8',
+          ext: 'mp4',
+          variantLabel: '1080p',
+          template: '{title} - {quality} ({host})'
+        }),
+        'Aula Teste - 1080p (cdn.example.com).mp4',
+        'custom filename template'
+      );
+      const cli = buildCliCommands({ url: 'https://cdn.test/m.m3u8', referer: 'https://site.test/', type: 'hls', ext: 'mp4' });
+      assert(cli.ffmpeg.includes('Referer: https://site.test/'), 'ffmpeg referer');
+      assert(cli.ytdlp.includes('--referer "https://site.test/"'), 'yt-dlp referer');
+    });
+
+    await test('hls-parser: Master + Media + AES-128 + ByteRange + fMP4 + DRM', () => {
+      const attrs = parseAttributeList('BANDWIDTH=5200000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud1"');
+      assertEq(attrs.CODECS, 'avc1.640028,mp4a.40.2', 'quoted comma');
+
+      const master = parseM3U8(`#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="PT",LANGUAGE="pt",DEFAULT=YES,URI="audio/pt.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,AUDIO="aac"
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080,AUDIO="aac"
+high.m3u8`, 'https://media.test/hls/master.m3u8');
+      assertEq(master.variants[0].resolution.height, 1080, 'sorted desc');
+      assertEq(master.variants[0].audioTracks[0].url, 'https://media.test/hls/audio/pt.m3u8', 'audio linked');
+
+      const media = parseM3U8(`#EXTM3U
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=AES-128,URI="k.key"
+#EXTINF:5,
+#EXT-X-BYTERANGE:1000@512
+seg.m4s
+#EXTINF:5,
+#EXT-X-BYTERANGE:1200
+seg.m4s
+#EXT-X-ENDLIST`, 'https://cdn.test/vod/list.m3u8');
+      assertEq(media.container, 'mp4', 'fMP4 container');
+      assertEq(media.segments[1].byteRange.offset, 1512, 'implicit byterange offset');
+      assertEq(Array.from(media.segments[1].key.iv), Array.from(sequenceToIv(11)), 'sequence IV');
+
+      const drm = parseM3U8(`#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x"\n#EXTINF:4,\ns.ts\n#EXT-X-ENDLIST`, 'https://x.test/a.m3u8');
+      assertEq(drm.hasDrm, true, 'HLS DRM detected');
+    });
+
+    // ==================== 2. DASH PARSER TESTS ====================
+
+    await test('dash-parser: ISO duration, template expansion, SegmentTimeline + r="-1", SegmentBase & DRM', () => {
+      assertEq(parseIsoDuration('PT1H23M45.5S'), 5025.5, 'ISO duration');
+      assertEq(
+        expandDashTemplate('chunk_$RepresentationID$_$Number%05d$_$Time$_$$.m4s', {
+          representationId: 'v1080',
+          number: 7,
+          time: 90000
+        }),
+        'chunk_v1080_00007_90000_$.m4s',
+        'DASH template expansion'
+      );
+
+      const mpdTimeline = `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT12S">
+  <BaseURL>https://cdn.example.com/dash/</BaseURL>
+  <Period duration="PT12S">
+    <AdaptationSet mimeType="video/mp4" contentType="video">
+      <SegmentTemplate timescale="1000" initialization="init_$RepresentationID$.mp4" media="seg_$RepresentationID$_$Number%03d$.m4s" startNumber="1">
+        <SegmentTimeline>
+          <S t="0" d="4000" r="-1" />
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="720" bandwidth="2500000" width="1280" height="720" codecs="avc1.4d401f" />
+      <Representation id="1080" bandwidth="5200000" width="1920" height="1080" codecs="avc1.640028" />
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" lang="pt">
+      <SegmentTemplate timescale="48000" duration="192000" startNumber="1" initialization="aud_init.mp4" media="aud_$Number$.m4s" />
+      <Representation id="a128" bandwidth="128000" codecs="mp4a.40.2" />
+    </AdaptationSet>
+    <AdaptationSet mimeType="text/vtt" lang="pt">
+      <Representation id="sub_pt"><BaseURL>subs/pt.vtt</BaseURL></Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+
+      const parsed = parseMPD(mpdTimeline, 'https://site.example.com/watch/manifest.mpd');
+      assertEq(parsed.hasDrm, false, 'no DRM');
+      assertEq(parsed.videoTracks.length, 2, '2 video tracks');
+      assertEq(parsed.videoTracks[0].id, '1080', '1080p sorted first');
+      assertEq(parsed.videoTracks[0].playlist.segments.length, 3, 'r=-1 expanded to 3x4s = 12s');
+      assertEq(parsed.videoTracks[0].playlist.initSegment.uri, 'https://cdn.example.com/dash/init_1080.mp4', 'init resolved');
+      assertEq(parsed.videoTracks[0].playlist.segments[2].uri, 'https://cdn.example.com/dash/seg_1080_003.m4s', 'segment 3 resolved');
+      assertEq(parsed.audioTracks.length, 1, '1 audio track');
+      assertEq(parsed.audioTracks[0].playlist.segments.length, 3, '3x4s audio segments');
+      assertEq(parsed.subtitleTracks[0].url, 'https://cdn.example.com/dash/subs/pt.vtt', 'subtitle resolved');
+
+      // Mode 3: Reddit-style SegmentBase single-file BaseURL + DRM check
+      const mpdStatic = `<?xml version="1.0"?>
+<MPD type="static" mediaPresentationDuration="PT10S">
+  <Period>
+    <AdaptationSet mimeType="video/mp4">
+      <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" />
+      <Representation id="v1" width="1280" height="720" bandwidth="1800000">
+        <BaseURL>DASH_720.mp4</BaseURL>
+        <SegmentBase indexRange="700-1000" />
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+      const parsedStatic = parseMPD(mpdStatic, 'https://v.redd.it/abc123/DASHPlaylist.mpd');
+      assertEq(parsedStatic.hasDrm, true, 'Widevine DRM detected');
+      assertEq(parsedStatic.drmMethods[0], 'Widevine', 'friendly DRM label');
+      assertEq(parsedStatic.videoTracks[0].playlist.segments[0].uri, 'https://v.redd.it/abc123/DASH_720.mp4', 'BaseURL single-file resolved');
+    });
+
+    // ==================== 3. SUBTITLES VTT -> SRT TESTS ====================
+
+    await test('subtitle-utils: WebVTT to SRT conversion & HLS VTT chunk deduplication', () => {
+      const vtt = `WEBVTT
+
+NOTE comment ignored
+
+00:01.200 --> 00:04.500 align:center
+<v Narrador>Olá <c.yellow>mundo</c>!
+
+01:02:03.450 --> 01:02:06.000
+Segunda linha <00:02:04.000>limpa
+`;
+      const srt = vttToSrt(vtt);
+      assert(srt.includes('1\n00:00:01,200 --> 00:00:04,500\nOlá mundo!'), 'cue 1 converted & tags stripped');
+      assert(srt.includes('2\n01:02:03,450 --> 01:02:06,000\nSegunda linha limpa'), 'cue 2 converted');
+
+      const merged = mergeVttChunks([
+        'WEBVTT\n\n00:00.000 --> 00:02.000\nA\n\n00:02.000 --> 00:04.000\nB',
+        'WEBVTT\n\n00:02.000 --> 00:04.000\nB\n\n00:04.000 --> 00:06.000\nC'
+      ]);
+      assertEq(merged.match(/-->/g).length, 3, 'deduplicates overlapping VTT cues across segments');
+    });
+
+    // ==================== 4. PURE-JS ISO BMFF MP4 & fMP4 MUXER TESTS ====================
+
+    await test('mp4-muxer: merges separate fragmented fMP4 Video + Audio into seekable classic MP4', async () => {
+      const sps = buildSyntheticSps(1920, 1080);
+      const pps = new Uint8Array([0x68, 0xce, 0x3c, 0x80]);
+      const vStsd = buildAvcStsdBox({ width: 1920, height: 1080, spsList: [sps], ppsList: [pps] });
+      const aStsd = buildAacStsdBox({ sampleRate: 48000, channelCount: 2, audioSpecificConfig: new Uint8Array([0x11, 0x90]) });
+
+      const vSamples = [
+        { data: new Uint8Array([0,0,0,3, 0x65,0x11,0x22]), duration: 3000, cts: 0, isSync: true },
+        { data: new Uint8Array([0,0,0,3, 0x41,0x33,0x44]), duration: 3000, cts: 3000, isSync: false },
+        { data: new Uint8Array([0,0,0,3, 0x01,0x55,0x66]), duration: 3000, cts: -3000, isSync: false }
+      ];
+      const aSamples = [
+        { data: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]), duration: 1024, cts: 0, isSync: true },
+        { data: new Uint8Array([0x11, 0x22, 0x33, 0x44]), duration: 1024, cts: 0, isSync: true }
+      ];
+
+      const vFmp4 = buildSyntheticFmp4({
+        handlerType: 'vide', trackId: 1, timescale: 90000, width: 1920, height: 1080, stsdBox: vStsd,
+        fragments: [
+          { baseDecodeTime: 0, samples: vSamples.slice(0, 2) },
+          { baseDecodeTime: 6000, samples: vSamples.slice(2) }
+        ]
+      });
+      const aFmp4 = buildSyntheticFmp4({
+        handlerType: 'soun', trackId: 1, timescale: 48000, width: 0, height: 0, stsdBox: aStsd,
+        fragments: [{ baseDecodeTime: 0, samples: aSamples }]
+      });
+
+      const mergedBlob = mergeMp4VideoAudio(vFmp4, aFmp4);
+      const mergedU8 = new Uint8Array(await mergedBlob.arrayBuffer());
+      const extracted = extractTracksFromMp4(mergedU8);
+
+      assertEq(extracted.length, 2, 'merged MP4 has 2 tracks');
+      const vOut = extracted.find((t) => t.handlerType === 'vide');
+      const aOut = extracted.find((t) => t.handlerType === 'soun');
+      assertEq(vOut.width, 1920, 'video width preserved');
+      assertEq(vOut.height, 1080, 'video height preserved');
+      assertEq(vOut.samples.length, 3, 'all 3 video samples preserved');
+      assertEq(vOut.samples[0].isSync, true, 'keyframe 0 sync preserved');
+      assertEq(vOut.samples[1].isSync, false, 'P-frame non-sync preserved');
+      assertEq(vOut.samples[1].cts, 3000, 'positive CTS preserved');
+      assertEq(vOut.samples[2].cts, -3000, 'negative signed v1 CTTS preserved');
+      assertEq(Array.from(vOut.samples[2].data), Array.from(vSamples[2].data), 'video payload byte-exact');
+      assertEq(aOut.timescale, 48000, 'audio timescale preserved');
+      assertEq(aOut.samples.length, 2, 'all 2 audio samples preserved');
+      assertEq(Array.from(aOut.samples[1].data), Array.from(aSamples[1].data), 'audio payload byte-exact');
+
+      // Also verify classic MP4 + classic MP4 merging (Reddit DASH_720.mp4 + DASH_AUDIO_128.mp4 pattern!)
+      const classicV = new Uint8Array(await createMp4FromTracks([vOut]).arrayBuffer());
+      const classicA = new Uint8Array(await createMp4FromTracks([aOut]).arrayBuffer());
+      const reMerged = new Uint8Array(await mergeMp4VideoAudio(classicV, classicA).arrayBuffer());
+      const reExtracted = extractTracksFromMp4(reMerged);
+      assertEq(reExtracted.length, 2, 'classic+classic merge produces 2 tracks');
+      assertEq(Array.from(reExtracted[0].samples[0].data), Array.from(vSamples[0].data), 'classic video payload exact');
+      assertEq(Array.from(reExtracted[1].samples[0].data), Array.from(aSamples[0].data), 'classic audio payload exact');
+    });
+
+    // ==================== 5. MPEG-TS -> MP4 REMUXER TESTS ====================
+
+    await test('ts-remuxer: SPS Exp-Golomb 1920x1080 crop & full H.264+AAC MPEG-TS -> MP4 remux', async () => {
+      const sps1080 = buildSyntheticSps(1920, 1080);
+      assertEq(parseSpsDimensions(sps1080), { width: 1920, height: 1080 }, 'SPS decodes 1920x1080 with crop');
+
+      const { tsBytes, aPayloads } = buildSyntheticTsStream();
+      const mp4Blob = remuxTsToMp4(tsBytes);
+      const mp4U8 = new Uint8Array(await mp4Blob.arrayBuffer());
+
+      // Verify structure round-trips cleanly through ISO BMFF parser
+      const tracks = extractTracksFromMp4(mp4U8);
+      assertEq(tracks.length, 2, 'remuxed MP4 contains video + audio tracks');
+      const vTrack = tracks.find((t) => t.handlerType === 'vide');
+      const aTrack = tracks.find((t) => t.handlerType === 'soun');
+
+      assertEq(vTrack.width, 1920, 'remuxed video width 1920');
+      assertEq(vTrack.height, 1080, 'remuxed video height 1080');
+      assertEq(vTrack.samples.length, 3, '3 video frames extracted');
+      assertEq(vTrack.samples[0].isSync, true, 'IDR marked sync');
+      assertEq(vTrack.samples[1].isSync, false, 'P-frame not sync');
+      assertEq(vTrack.samples[1].cts, 3000, 'B-frame reorder CTS +3000 preserved');
+      assertEq(vTrack.samples[2].cts, -3000, 'B-frame reorder CTS -3000 preserved');
+
+      // Check AVCC 4-byte length prefix on frame 0 (IDR was 7 bytes)
+      const frame0 = vTrack.samples[0].data;
+      assertEq((frame0[0] << 24) | (frame0[1] << 16) | (frame0[2] << 8) | frame0[3], 7, 'AVCC 4-byte NALU length prefix');
+      assertEq(frame0[4], 0x65, 'IDR NAL unit follows length prefix');
+
+      assertEq(aTrack.timescale, 48000, 'AAC sample rate 48000 Hz');
+      assertEq(aTrack.samples.length, 4, '4 ADTS frames stripped & extracted');
+      assertEq(Array.from(aTrack.samples[3].data), Array.from(aPayloads[3]), 'raw AAC payload byte-exact');
+    });
+
+    // ==================== 6. UNIFIED ENGINE (AES-128, STREAMING, DUAL-TRACK MUX) ====================
+
+    await test('HlsDownloadEngine: AES-128-CBC decryption, single key fetch, retry & streaming order', async () => {
+      const rawKey = new Uint8Array([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]);
+      const cryptoKey = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-CBC' }, false, ['encrypt']);
+      const plaintexts = [
+        new TextEncoder().encode('SEG0-DATA-AAAA'),
+        new TextEncoder().encode('SEG1-DATA-BBBB')
+      ];
+      const encrypted = [
+        new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: sequenceToIv(5) }, cryptoKey, plaintexts[0])),
+        new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: parseHexIv('0x0102030405060708090a0b0c0d0e0f10') }, cryptoKey, plaintexts[1]))
+      ];
+
+      const playlist = parseM3U8(`#EXTM3U
+#EXT-X-MEDIA-SEQUENCE:5
+#EXT-X-KEY:METHOD=AES-128,URI="https://mock.test/k.key"
+#EXTINF:4,
+s0.ts
+#EXT-X-KEY:METHOD=AES-128,URI="https://mock.test/k.key",IV=0x0102030405060708090a0b0c0d0e0f10
+#EXTINF:4,
+s1.ts
+#EXT-X-ENDLIST`, 'https://mock.test/i.m3u8');
+
+      let keyFetches = 0;
+      let s1Tries = 0;
+      const engine = new HlsDownloadEngine(playlist, {
+        concurrency: 2,
+        fetchFn: async (url) => {
+          if (url.endsWith('k.key')) { keyFetches++; return new Response(rawKey); }
+          if (url.endsWith('s1.ts') && s1Tries++ === 0) return new Response('err', { status: 503 });
+          return new Response(url.endsWith('s0.ts') ? encrypted[0] : encrypted[1]);
+        }
+      });
+
+      const res = await engine.run();
+      assertEq(keyFetches, 1, 'key cached');
+      const out = new Uint8Array(await res.blob.arrayBuffer());
+      assertEq(Array.from(out), Array.from(concatU8(plaintexts)), 'decrypted byte-exact');
+    });
+
+    await test('DualTrackDownloadJob: downloads separate DASH/HLS video+audio & auto-muxes into one MP4', async () => {
+      const sps = buildSyntheticSps(1280, 720);
+      const pps = new Uint8Array([0x68, 0xce, 0x3c, 0x80]);
+      const vStsd = buildAvcStsdBox({ width: 1280, height: 720, spsList: [sps], ppsList: [pps] });
+      const aStsd = buildAacStsdBox({ sampleRate: 48000, channelCount: 2, audioSpecificConfig: new Uint8Array([0x11, 0x90]) });
+
+      const vInitAndFrag = buildSyntheticFmp4({
+        handlerType: 'vide', trackId: 1, timescale: 90000, width: 1280, height: 720, stsdBox: vStsd,
+        fragments: [{ baseDecodeTime: 0, samples: [{ data: new Uint8Array([0,0,0,2, 0x65,0x99]), duration: 3000, cts: 0, isSync: true }] }]
+      });
+      const aInitAndFrag = buildSyntheticFmp4({
+        handlerType: 'soun', trackId: 1, timescale: 48000, width: 0, height: 0, stsdBox: aStsd,
+        fragments: [{ baseDecodeTime: 0, samples: [{ data: new Uint8Array([0x21, 0x10, 0x04]), duration: 1024, cts: 0, isSync: true }] }]
+      });
+
+      const videoPlaylist = {
+        type: 'media', container: 'mp4', hasDrm: false, initSegment: null,
+        segments: [{ index: 0, sequence: 1, uri: 'https://mock.test/video.mp4', duration: 1, byteRange: null, map: null, key: null }]
+      };
+      const audioPlaylist = {
+        type: 'media', container: 'm4a', hasDrm: false, initSegment: null,
+        segments: [{ index: 0, sequence: 1, uri: 'https://mock.test/audio.m4a', duration: 1, byteRange: null, map: null, key: null }]
+      };
+
+      const job = new DualTrackDownloadJob({
+        videoPlaylist,
+        audioPlaylist,
+        options: {
+          remuxToMp4: true,
+          fetchFn: async (url) => new Response(url.endsWith('video.mp4') ? vInitAndFrag : aInitAndFrag)
+        }
+      });
+
+      const res = await job.run();
+      assertEq(res.remuxed, true, 'auto-muxed dual track');
+      assertEq(res.ext, 'mp4', 'output extension is mp4');
+      const finalTracks = extractTracksFromMp4(new Uint8Array(await res.blob.arrayBuffer()));
+      assertEq(finalTracks.length, 2, 'final MP4 contains both video and audio');
+    });
+
+    await test('dnr-rules: xmlhttprequest + requestDomains + strips chrome-extension Origin + CR/LF sanitization', async () => {
+      const calls = [];
+      globalThis.chrome = { declarativeNetRequest: { async updateSessionRules(o) { calls.push(o); } } };
+
+      const rid = await applyTabHeaderRule(9, {
+        referer: "https://a.test/\r\nBad: 1",
+        origin: 'https://a.test',
+        authorization: 'Bearer tok123'
+      });
+      assertEq(rid, allocateRuleId(9), 'deterministic ruleId');
+      const tabRule = calls[0].addRules[0];
+      assert(tabRule.condition.resourceTypes.includes('xmlhttprequest'), 'includes xmlhttprequest');
+      assertEq(tabRule.action.requestHeaders[0].value, 'https://a.test/Bad: 1', 'sanitized CR/LF');
+      assertEq(tabRule.action.requestHeaders[2].header, 'Authorization', 'attaches Authorization');
+
+      // When origin is NOT passed, must explicitly remove Origin to prevent chrome-extension:// leak (HTTP 403 fix!)
+      const bgId = await applyBackgroundHeaderRule(
+        ['https://cdn1.example.com/path/master.m3u8?sig=a*b^c|d', 'https://cdn2.example.com/seg0.ts'],
+        { referer: 'https://player.example.com/embed/1', mediaAccept: true }
+      );
+      assert(bgId > 0, 'allocates positive background ruleId');
+      const bgRule = calls[1].addRules[0];
+      assert(bgRule.condition.resourceTypes.includes('xmlhttprequest'), 'bg rule includes xmlhttprequest');
+      assertEq(bgRule.condition.requestDomains, ['cdn1.example.com', 'cdn2.example.com'], 'matches multiple CDN domains safely');
+      const originOp = bgRule.action.requestHeaders.find((h) => h.header === 'Origin');
+      assertEq(originOp?.operation, 'remove', 'removes Origin when not captured');
+      const acceptOp = bgRule.action.requestHeaders.find((h) => h.header === 'Accept');
+      assertEq(acceptOp?.value, '*/*', 'sets Accept: */* to bypass HTML anti-hotlink walls');
+      const secFetchOp = bgRule.action.requestHeaders.find((h) => h.header.toLowerCase().startsWith('sec-fetch'));
+      assertEq(secFetchOp, undefined, 'does NOT include Chrome-forbidden Sec-Fetch-* DNR headers');
+
+      // Single-URL rule uses urlFilter (priority 3) so concurrent episodes on same host never clobber Referer!
+      const singleId = await applyBackgroundHeaderRule(
+        'https://animesdigital.org/ep/77937/stream.mp4?token=123',
+        { referer: '', removeRefererIfMissing: true, mediaAccept: true }
+      );
+      assert(singleId > 0 && singleId !== bgId, 'monotonic distinct ruleIds');
+      const singleRule = calls[2].addRules[0];
+      assertEq(singleRule.condition.urlFilter, '|https://animesdigital.org/ep/77937/stream.mp4', 'single-URL scoped via urlFilter');
+      const refOp = singleRule.action.requestHeaders.find((h) => h.header === 'Referer');
+      assertEq(refOp?.operation, 'remove', 'explicitly strips Referer when removeRefererIfMissing=true');
+
+      await removeHeaderRule(rid);
+      delete globalThis.chrome;
+    });
+
+    await test('detectMediaSignature: blocks BOM/HTML traps, validates MP4/WebM/JPEG/PNG/WebP & disguised HLS/DASH', () => {
+      // Real MP4 ftyp bytes even with wrong Content-Type
+      const mp4Head = new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+      const mp4Sig = detectMediaSignature(mp4Head, 'application/octet-stream');
+      assertEq(mp4Sig.isBinaryMedia, true, 'MP4 magic recognized');
+      assertEq(mp4Sig.isHtml, false, 'MP4 is not HTML');
+      assertEq(mp4Sig.ext, 'mp4', 'MP4 ext');
+
+      // Real WebM EBML header
+      const webmHead = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86]);
+      assertEq(detectMediaSignature(webmHead, '').ext, 'webm', 'WebM magic recognized');
+
+      // Real JPEG & PNG magic bytes
+      assertEq(detectMediaSignature(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), '').isImage, true, 'JPEG magic recognized');
+      assertEq(detectMediaSignature(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), '').ext, 'png', 'PNG magic recognized');
+
+      // UTF-8 BOM (EF BB BF) + HTML hotlink page EVEN IF server returned video/mp4 Content-Type!
+      const htmlRaw = new TextEncoder().encode('<!DOCTYPE html><html><head><title>403 Blocked</title></head></html>');
+      const htmlWithBom = new Uint8Array(3 + htmlRaw.length);
+      htmlWithBom.set([0xef, 0xbb, 0xbf], 0);
+      htmlWithBom.set(htmlRaw, 3);
+      const htmlSig = detectMediaSignature(htmlWithBom, 'video/mp4');
+      assertEq(htmlSig.isHtml, true, 'blocks UTF-8 BOM HTML trap disguised as video/mp4');
+      assertEq(htmlSig.isBinaryMedia, false, 'HTML trap is NOT binary media');
+
+      // HTML fragment starting with <div>
+      const divFrag = new TextEncoder().encode('   <div class="error">Hotlink blocked</div>');
+      assertEq(detectMediaSignature(divFrag, 'application/octet-stream').isHtml, true, 'blocks HTML fragment');
+
+      // Disguised HLS playlist behind non-.m3u8 URL
+      const hlsBytes = new TextEncoder().encode('#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n');
+      assertEq(detectMediaSignature(hlsBytes, 'text/plain').isHls, true, 'detects disguised HLS');
+
+      // Disguised DASH manifest
+      const dashBytes = new TextEncoder().encode('<?xml version="1.0"?><MPD type="static"></MPD>');
+      assertEq(detectMediaSignature(dashBytes, 'application/octet-stream').isDash, true, 'detects disguised DASH');
+    });
+
+    await test('zip-builder: standard IEEE CRC-32 check vector, UTF-8 names, deduplication & valid PKZIP structure', async () => {
+      // Official IEEE 802.3 CRC-32 test vector: crc32("123456789") === 0xCBF43926
+      assertEq(crc32Bytes(new TextEncoder().encode('123456789')), 0xcbf43926, 'IEEE CRC-32 check vector exact');
+
+      const zip = new ZipBuilder();
+      const n1 = await zip.addEntry('Episódio 01 - Ação.mp4', new Blob([new Uint8Array([0,0,0,12, 0x66,0x74,0x79,0x70, 0x69,0x73,0x6f,0x6d])]));
+      const n2 = await zip.addEntry('foto.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+      const n3 = await zip.addEntry('foto.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x11]));
+      const n4 = await zip.addEntry('legenda.srt', '1\n00:00:01,000 --> 00:00:03,000\nOlá!\n');
+
+      assertEq(n1, 'Episódio 01 - Ação.mp4', 'preserves UTF-8 Portuguese filename');
+      assertEq(n2, 'foto.jpg', 'first duplicate keeps name');
+      assertEq(n3, 'foto (2).jpg', 'second duplicate auto-suffixed');
+      assertEq(zip.entryCount, 4, '4 entries added');
+
+      const zipBlob = zip.buildBlob();
+      const zipU8 = new Uint8Array(await zipBlob.arrayBuffer());
+      const dv = new DataView(zipU8.buffer);
+      assertEq(dv.getUint32(0, true), 0x04034b50, 'starts with PKZIP Local File Header');
+      assertEq(dv.getUint32(zipU8.byteLength - 22, true), 0x06054b50, 'ends with PKZIP EOCD record');
+      assertEq(dv.getUint16(zipU8.byteLength - 12, true), 4, 'EOCD records 4 entries');
+    });
+
+    await test('page-crawler: extracts HTML, JSON-LD, escaped JS script M3U8/MPD, subtitles, srcset images & quality picker', () => {
+      const html = `<!DOCTYPE html><html><head>
+        <title>Episódio 01</title>
+        <meta property="og:image" content="https://img.test/poster.jpg" />
+        <script type="application/ld+json">{"@type":"VideoObject","contentUrl":"https://cdn.test/video1.mp4"}<\/script>
+      </head><body>
+        <video poster="/p.jpg">
+          <source src="/media/clip.webm" type="video/webm" />
+          <track src="/subs/pt.vtt" label="Português" />
+        </video>
+        <img srcset="https://img.test/small.jpg 300w, https://img.test/hd.jpg 1920w" alt="Cena HD" />
+        <iframe data-litespeed-src="https://player.animes.test/embed/77937"></iframe>
+        <iframe src="https://googleads.g.doubleclick.net/pagead/ads"></iframe>
+        <button data-embed="${btoa('https://cdn.b64.test/ep01/index.m3u8')}">Player 2</button>
+        <script>
+          window.PLAYER = { src: "https:\\/\\/stream.test\\/hls\\/master.m3u8?token=abc\\u0026exp=999" };
+        <\/script>
+      </body></html>`;
+
+      const res = extractMediaFromHtml(html, 'https://site.test/ep/1');
+      assertEq(res.pageTitle, 'Episódio 01', 'title parsed');
+      assert(res.items.some((i) => i.url === 'https://cdn.test/video1.mp4' && i.format === 'MP4'), 'extracts JSON-LD MP4');
+      assert(res.items.some((i) => i.url === 'https://site.test/media/clip.webm' && i.format === 'WEBM'), 'extracts video source WebM');
+      assert(res.items.some((i) => i.url === 'https://site.test/subs/pt.vtt' && i.category === 'subtitle'), 'extracts VTT subtitle');
+      assert(res.items.some((i) => i.url === 'https://stream.test/hls/master.m3u8?token=abc&exp=999' && i.type === 'hls'), 'extracts JSON-escaped HLS URL from inline script');
+      assert(res.items.some((i) => i.url === 'https://cdn.b64.test/ep01/index.m3u8' && i.type === 'hls'), 'decodes Base64 data-embed HLS URL');
+      assertEq(res.iframeUrls, ['https://player.animes.test/embed/77937'], 'extracts lazy player iframe & ignores ad iframe');
+      assert(res.items.some((i) => i.url === 'https://img.test/hd.jpg' && i.category === 'image'), 'picks highest-res srcset image');
+
+      assertEq(
+        parseUrlBatchInput('https://a.test/1\n\ninvalid\nhttps://a.test/1\nhttps://b.test/2'),
+        ['https://a.test/1', 'https://b.test/2'],
+        'deduplicates & filters batch URLs'
+      );
+
+      const variants = [
+        { resolution: { height: 1080 }, label: '1080p' },
+        { resolution: { height: 720 }, label: '720p' },
+        { resolution: { height: 480 }, label: '480p' }
+      ];
+      assertEq(pickBestVariant(variants, 'best').label, '1080p', 'best picks highest');
+      assertEq(pickBestVariant(variants, '720').label, '720p', '720 picks 720p');
+      assertEq(pickBestVariant(variants, 'lowest').label, '480p', 'lowest picks lowest');
+    });
+
+    await test('page-crawler v2.5: disguised /bg.mp4 iframe wrappers never classified as MP4 & unwraps GoogleVideo/Blogger', () => {
+      const disguisedUrl = 'https://animesdigital.org/aHR0cHM6Ly9zYXRzdXRva3UuYmxvZ3Nwb3QuY29tLzIwMjIvMDQvemVyby1uby10c3VrYWktZnV0YXRzdWtpLmh0bWw=/6/bg.mp4?p=2&q=WmVybyBubyBUc3VrYWltYQ==&nocache1796429500';
+      assertEq(isLikelyDisguisedPlayerUrl(disguisedUrl), true, 'detects base64-path /bg.mp4?p=2 disguised player URL');
+      assertEq(isLikelyDisguisedPlayerUrl('https://cdn.real.test/videos/episode07.mp4'), false, 'real MP4 URL not flagged');
+
+      const animePageHtml = `<!DOCTYPE html><html><head><title>Zero no Tsukaima Ep 07</title></head><body>
+        <iframe src="${disguisedUrl}"></iframe>
+        <script>var playerSrc = "${disguisedUrl}";<\/script>
+      </body></html>`;
+      const parsed = extractMediaFromHtml(animePageHtml, 'https://animesdigital.org/video/a/77937/');
+      assertEq(parsed.items.filter((i) => i.category === 'video').length, 0, 'disguised bg.mp4 iframe NOT added as direct MP4');
+      assert(parsed.iframeUrls.includes(disguisedUrl), 'disguised bg.mp4 routed into iframeUrls for crawling/deep-tab');
+
+      // Pure-regex unwrapper (used in Service Worker without DOMParser) extracts progressive GoogleVideo & Blogger video.g
+      const wrapperHtml = `<script>
+        var config = {
+          "streams": [{"play_url": "https:\\/\\/rr2---sn-xyz.googlevideo.com\\/videoplayback?expire=9999\\u0026itag=22\\u0026mime=video%2Fmp4"}],
+          "embed": "https://www.blogger.com/video.g?token=AD6v5dwTestToken123"
+        };
+      <\/script>`;
+      const unwrapped = extractCandidateUrlsFromHtmlText(wrapperHtml, disguisedUrl);
+      assert(
+        unwrapped.mediaUrls.some((m) => m.url.includes('googlevideo.com/videoplayback') && m.classified.format === 'MP4'),
+        'unwraps progressive GoogleVideo MP4 from player JS'
+      );
+      assert(
+        unwrapped.iframeUrls.some((u) => u.includes('blogger.com/video.g?token=')),
+        'unwraps Blogger video.g embed URL'
+      );
+    });
+
+    await test('popup-filters v2.7: multi-keyword name, format, host, min-size, natural numeric sort & smart ZIP naming', () => {
+      const sample = [
+        { id: 'a', tabId: 1, category: 'video', format: 'MP4', ext: 'mp4', size: 80_000_000, hostname: 'rr1.googlevideo.com', pageTitle: 'Zero no Tsukaima Ep 10', url: 'https://rr1.googlevideo.com/v10' },
+        { id: 'b', tabId: 2, category: 'video', format: 'MP4', ext: 'mp4', size: 2_000_000, hostname: 'cdn.preview.test', pageTitle: 'Zero no Tsukaima Ep 2', url: 'https://cdn.preview.test/v2.mp4' },
+        { id: 'c', tabId: 2, category: 'stream', type: 'hls', format: 'HLS (Blob)', ext: 'm3u8', size: null, hostname: 'stream.test', pageTitle: 'Naruto Ep 01', url: 'https://stream.test/ep1.m3u8' },
+        { id: 'd', tabId: 1, category: 'subtitle', format: 'VTT', ext: 'vtt', size: 12000, hostname: 'subs.test', pageTitle: 'Zero no Tsukaima Ep 10', subtitleLabel: 'PT-BR', url: 'https://subs.test/10.vtt' }
+      ];
+
+      assertEq(normalizeMediaFormat(sample[2]), 'HLS', 'normalizes HLS (Blob) -> HLS');
+      assertEq(normalizeMediaFormat({ url: 'https://img.test/a.jpeg' }, true), 'JPG', 'normalizes JPEG image -> JPG');
+      assertEq(collectFormatCounts(sample)[0], ['MP4', 2], 'MP4 is most frequent format');
+      assertEq(collectHostCounts(sample).length, 4, 'collects 4 unique hosts');
+
+      // Multi-keyword name + format filter
+      const byNameAndFmt = filterAndSortMedia(sample, { query: 'zero mp4', format: 'MP4', sortBy: 'name_asc' });
+      assertEq(byNameAndFmt.map((i) => i.id), ['b', 'a'], 'natural numeric sort orders Ep 2 before Ep 10');
+
+      // Min size >= 10 MB filters out 2 MB preview & 12 KB sub, keeps 80 MB MP4 + adaptive HLS stream
+      const big = filterAndSortMedia(sample, { minBytes: 10 * 1024 * 1024 });
+      assertEq(big.map((i) => i.id), ['a', 'c'], 'minBytes keeps >=10MB videos and adaptive streams');
+
+      // Host + Tab filtering
+      assertEq(filterAndSortMedia(sample, { host: 'subs.test' }).map((i) => i.id), ['d'], 'host filter exact');
+      assertEq(filterAndSortMedia(sample, { tabId: 1, sortBy: 'size_desc' }).map((i) => i.id), ['a', 'd'], 'tabId + size_desc sort');
+
+      // Smart filtered ZIP naming
+      assertEq(
+        buildFilteredZipFilename({ scope: 'all', query: 'Zero Ep', format: 'MP4' }),
+        'OpenVDH_Zero Ep_MP4.zip',
+        'smart ZIP filename includes query and format'
+      );
+      assertEq(
+        buildFilteredZipFilename({ scope: 'all', format: 'PNG', isGallery: true }),
+        'OpenVDH_Galeria_Abas_Abertas_PNG.zip',
+        'smart gallery ZIP filename includes scope and format'
+      );
+    });
+
+    await test('gdrive-client v3.0: OAuth parsing, Folder ID extraction, folder creation & 256KiB chunked resumable upload', async () => {
+      // 1. Folder ID extraction
+      assertEq(extractDriveFolderId('https://drive.google.com/drive/folders/1AbCDefGhIJkLMnOpQRstUVwXyZ012345?usp=sharing'), '1AbCDefGhIJkLMnOpQRstUVwXyZ012345', 'extracts ID from Drive folder URL');
+      assertEq(extractDriveFolderId('https://drive.google.com/drive/u/0/folders/1XyZ_9876543210-AbCdEf'), '1XyZ_9876543210-AbCdEf', 'extracts ID from /u/0/folders URL');
+      assertEq(extractDriveFolderId('OpenVDH'), '', 'plain human folder name is NOT treated as raw ID');
+      assertEq(parseDriveRangeHeader('bytes=0-262143'), 262144, 'parses 308 Range header to next offset');
+
+      // 2. OAuth URL + fragment parsing + CSRF state guard
+      const authUrl = buildGoogleOAuthUrl({
+        clientId: '123-abc.apps.googleusercontent.com',
+        redirectUri: 'https://ext.chromiumapp.org/oauth2',
+        state: 'nonce42'
+      });
+      assert(authUrl.includes('scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file'), 'uses narrow drive.file scope');
+      const parsedTok = parseOAuthFragment('https://ext.chromiumapp.org/oauth2#access_token=ya29.test&expires_in=3600&state=nonce42', 'nonce42');
+      assertEq(parsedTok.accessToken, 'ya29.test', 'parses OAuth access_token');
+      let stateRejected = false;
+      try { parseOAuthFragment('https://ext.chromiumapp.org/oauth2#access_token=ya29.bad&state=wrong', 'nonce42'); } catch { stateRejected = true; }
+      assertEq(stateRejected, true, 'rejects mismatched OAuth CSRF state');
+
+      // 3. Mock Google Drive API v3: ensureDriveFolderPath + multi-chunk resumable upload (256 KiB aligned + 503 recovery!)
+      const origFetch = globalThis.fetch;
+      const rangesSent = [];
+      let putCount = 0;
+      let folderCreated = false;
+      globalThis.fetch = async (url, opts = {}) => {
+        const u = String(url);
+        if (u.includes('/drive/v3/files?q=')) {
+          return new Response(JSON.stringify({ files: [] }), { status: 200 });
+        }
+        if (u.includes('/drive/v3/files?fields=id,name') && opts.method === 'POST') {
+          folderCreated = true;
+          return new Response(JSON.stringify({ id: 'fld_openvdh_1', name: 'OpenVDH' }), { status: 200 });
+        }
+        if (u.includes('/upload/drive/v3/files?uploadType=resumable') && opts.method === 'POST') {
+          const meta = JSON.parse(opts.body);
+          assertEq(meta.parents, ['fld_openvdh_1'], 'attaches resolved Drive folder parent');
+          return new Response('', { status: 200, headers: { Location: 'https://upload.session.test/resumable/1' } });
+        }
+        if (u === 'https://upload.session.test/resumable/1' && opts.method === 'PUT') {
+          const cr = opts.headers['Content-Range'];
+          if (cr.startsWith('bytes */')) {
+            return new Response('', { status: 308, headers: { Range: 'bytes=0-262143' } });
+          }
+          rangesSent.push(cr);
+          putCount++;
+          if (putCount === 1) {
+            return new Response('', { status: 308, headers: { Range: 'bytes=0-262143' } });
+          }
+          if (putCount === 2) {
+            // Simulate transient 503 on second chunk -> client must query offset and retry!
+            return new Response('busy', { status: 503 });
+          }
+          return new Response(JSON.stringify({
+            id: 'drv_file_99',
+            name: 'ep07.mp4',
+            size: '300000',
+            webViewLink: 'https://drive.google.com/file/d/drv_file_99/view'
+          }), { status: 200 });
+        }
+        return new Response('unexpected', { status: 404 });
+      };
+
+      try {
+        const folder = await ensureDriveFolderPath({ accessToken: 'ya29.test', baseFolderName: 'OpenVDH' });
+        assertEq(folderCreated, true, 'creates OpenVDH Drive folder when missing');
+        assertEq(folder.folderId, 'fld_openvdh_1', 'returns created folderId');
+
+        const blob = new Blob([new Uint8Array(300_000)], { type: 'video/mp4' });
+        const progressEvents = [];
+        const uploaded = await uploadBlobToGoogleDrive({
+          blob,
+          filename: 'Animes/ep07.mp4',
+          mimeType: 'video/mp4',
+          accessToken: 'ya29.test',
+          folderId: folder.folderId,
+          chunkSize: 256 * 1024,
+          onProgress: (p) => progressEvents.push(p.percent)
+        });
+
+        assertEq(rangesSent[0], 'bytes 0-262143/300000', 'chunk 1 is exact 256 KiB multiple');
+        assertEq(rangesSent[2], 'bytes 262144-299999/300000', 'recovered after 503 and finished remaining tail bytes');
+        assertEq(uploaded.id, 'drv_file_99', 'returns Google Drive file ID');
+        assertEq(uploaded.webViewLink, 'https://drive.google.com/file/d/drv_file_99/view', 'returns Drive webViewLink');
+        assert(progressEvents[progressEvents.length - 1] === 100, 'reaches 100% upload progress');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    clearInterval(suiteKeepAlive);
+    // Render summary
+    const passed = results.filter((r) => r.passed).length;
+    const failed = results.filter((r) => !r.passed).length;
+    const lines = [
+      `TEST_SUMMARY: ${passed}/${results.length} PASSED, ${failed} FAILED`,
+      ...results.map((r) => (r.passed ? `PASS: ${r.name}` : `FAIL: ${r.name}\n  ${r.error}`))
+    ];
+    document.getElementById('output').textContent = lines.join('\n');
+    document.title = failed === 0 ? 'TESTS_PASSED' : 'TESTS_FAILED';
+  </script>
+</body>
+</html>
