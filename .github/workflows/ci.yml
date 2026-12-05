@@ -10,6 +10,7 @@ jobs:
   verify:
     name: Manifest, JS Syntax & Chromium Test Suite
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -61,7 +62,7 @@ jobs:
           const http = require('http');
           const fs = require('fs');
           const path = require('path');
-          const { execFileSync } = require('child_process');
+          const { execFile } = require('child_process');
           const root = process.cwd();
           const mime = {
             '.html': 'text/html; charset=utf-8',
@@ -85,26 +86,32 @@ jobs:
           server.listen(0, '127.0.0.1', () => {
             const port = server.address().port;
             const url = 'http://127.0.0.1:' + port + '/tests/test-runner.html';
-            try {
-              const out = execFileSync(process.env.CHROME_BIN, [
-                '--headless=new',
-                '--no-sandbox',
-                '--disable-gpu',
-                '--disable-audio-output',
-                '--virtual-time-budget=30000',
-                '--dump-dom',
-                url
-              ], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+            execFile(process.env.CHROME_BIN, [
+              '--headless=new',
+              '--no-sandbox',
+              '--disable-gpu',
+              '--disable-dev-shm-usage',
+              '--disable-audio-output',
+              '--virtual-time-budget=30000',
+              '--dump-dom',
+              url
+            ], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, timeout: 90000 }, (err, stdout, stderr) => {
+              server.close();
+              const out = stdout || '';
               const preMatch = out.match(/<pre id="output">([\s\S]*?)<\/pre>/);
               const logText = preMatch ? preMatch[1] : out;
               console.log(logText);
+              if (err) {
+                console.error('Chrome execution error:', err.message);
+                if (stderr) console.error(stderr.slice(-2000));
+                process.exitCode = 1;
+                return;
+              }
               const summary = logText.match(/TEST_SUMMARY:\s*(\d+)\/(\d+)\s+PASSED,\s*(\d+)\s+FAILED/);
               if (!summary || Number(summary[3]) !== 0 || Number(summary[1]) !== Number(summary[2])) {
                 console.error('Automated test suite failed!');
                 process.exitCode = 1;
               }
-            } finally {
-              server.close();
-            }
+            });
           });
           EOF
