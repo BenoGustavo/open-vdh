@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenVDH</title>
+  <link rel="stylesheet" href="../shared/design-system.css" />
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img src="../icons/icon48.png" alt="OpenVDH" class="brand-icon" />
+      <div class="brand-text">
+        <h1>OpenVDH <span class="ver-pill">v3.0</span></h1>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button id="btn-gdrive" class="pill-action-btn gdrive-pill" title="Configurar destino (Computador ou Google Drive)">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2" />
+          <line x1="8" y1="21" x2="16" y2="21" />
+          <line x1="12" y1="17" x2="12" y2="21" />
+        </svg>
+        <span>PC</span>
+      </button>
+      <button id="btn-batch" class="pill-action-btn" title="Escanear múltiplas páginas e baixar em lote">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+        <span>Lote</span>
+      </button>
+      <button id="btn-theme" class="icon-btn" title="Alternar tema"></button>
+      <button id="btn-scan" class="icon-btn" title="Reescanear vídeos, legendas e galeria">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <polyline points="21 3 21 9 15 9" />
+        </svg>
+      </button>
+      <button id="btn-settings" class="icon-btn" title="Preferências">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+      <button id="btn-clear" class="icon-btn" title="Limpar lista desta aba">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+          <path d="M10 11v6" />
+          <path d="M14 11v6" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Google Drive Integration & Destination Drawer -->
+  <section id="gdrive-drawer" class="drawer gdrive-drawer hidden">
+    <div class="drawer-header">
+      <div class="gdrive-title-group">
+        <svg class="ui-icon cloud-accent" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+        </svg>
+        <strong>Google Drive</strong>
+        <span id="gdrive-badge" class="status-tag">Desconectado</span>
+      </div>
+      <button id="btn-close-gdrive" class="text-btn">Fechar</button>
+    </div>
+
+    <div class="gdrive-dest-bar">
+      <span class="field-caption">Destino dos downloads</span>
+      <div class="segmented" id="gdrive-dest-seg">
+        <button class="seg-btn active" data-dest="local" type="button">PC</button>
+        <button class="seg-btn" data-dest="gdrive" type="button">Drive</button>
+        <button class="seg-btn" data-dest="both" type="button">Ambos</button>
+      </div>
+    </div>
+
+    <div id="gdrive-account-row" class="gdrive-account-row hidden">
+      <span id="gdrive-account-email" class="gdrive-email"></span>
+      <a id="gdrive-folder-link" href="https://drive.google.com" target="_blank" rel="noopener noreferrer" class="text-btn hidden">Abrir pasta ↗</a>
+    </div>
+
+    <div class="setting-grid gdrive-grid">
+      <label class="setting-field gdrive-full">
+        <span>Google OAuth Client ID (Web application)</span>
+        <input id="gdrive-client-id" type="text" placeholder="1234567890-abc....apps.googleusercontent.com" />
+      </label>
+      <label class="setting-field gdrive-full">
+        <span>Pasta no Drive (nome ou link/ID da pasta)</span>
+        <input id="gdrive-folder-input" type="text" placeholder="OpenVDH" value="OpenVDH" />
+      </label>
+    </div>
+
+    <div class="gdrive-redirect-row">
+      <span class="field-caption">Redirect URI (cole no Google Cloud)</span>
+      <div class="gdrive-uri-box">
+        <input id="gdrive-redirect-uri" type="text" readonly />
+        <button id="btn-copy-redirect-uri" class="btn-secondary btn-sm" type="button">Copiar</button>
+      </div>
+    </div>
+
+    <div class="gdrive-actions">
+      <button id="btn-gdrive-connect" class="btn-primary btn-sm" type="button">Conectar Google Drive</button>
+      <button id="btn-gdrive-test" class="btn-secondary btn-sm hidden" type="button">Testar</button>
+      <button id="btn-gdrive-disconnect" class="btn-secondary btn-sm hidden" type="button">Desconectar</button>
+    </div>
+
+    <details class="gdrive-help">
+      <summary>Como criar seu Client ID grátis no Google Cloud (2 min)</summary>
+      <ol>
+        <li>Acesse <code>console.cloud.google.com</code> → crie um projeto e ative a <strong>Google Drive API</strong>.</li>
+        <li>Em <strong>Tela de permissão OAuth</strong> (Externo), adicione seu e-mail em <em>Usuários de teste</em>.</li>
+        <li>Em <strong>Credenciais → Criar ID do cliente OAuth</strong>, escolha <strong>Aplicativo da Web</strong>.</li>
+        <li>Em <em>URIs de redirecionamento autorizados</em>, cole a <strong>Redirect URI</strong> acima e salve.</li>
+        <li>Copie o <strong>ID do cliente</strong>, cole aqui e clique em <strong>Conectar Google Drive</strong>.</li>
+      </ol>
+    </details>
+  </section>
+
+  <!-- Inline Settings Drawer -->
+  <section id="settings-drawer" class="drawer hidden">
+    <div class="drawer-header">
+      <strong>Preferências</strong>
+      <button id="btn-close-settings" class="text-btn">Fechar</button>
+    </div>
+    <label class="setting-row">
+      <input type="checkbox" id="set-remux" />
+      <span>Remux automático (.ts / fMP4 → .mp4 buscável)</span>
+    </label>
+    <label class="setting-row">
+      <input type="checkbox" id="set-merge" />
+      <span>Mesclar vídeo + áudio automaticamente em um único .mp4</span>
+    </label>
+    <div class="setting-grid">
+      <label class="setting-field">
+        <span>Threads paralelas</span>
+        <select id="set-threads">
+          <option value="3">3</option>
+          <option value="5">5 (padrão)</option>
+          <option value="8">8 (rápido)</option>
+        </select>
+      </label>
+      <label class="setting-field">
+        <span>Template de nome</span>
+        <input id="set-template" type="text" placeholder="{title} - {quality}" />
+      </label>
+    </div>
+    <div class="companion-row">
+      <span id="companion-status" class="muted">Companion App: verificando...</span>
+      <button id="btn-ping-companion" class="btn-secondary btn-sm">Testar Companion</button>
+    </div>
+  </section>
+
+  <!-- Stale Service Worker Reload Prompt -->
+  <div id="sw-stale-banner" class="banner warn hidden">
+    <span>Service Worker antigo em cache. Recarregue para ativar a v3.0:</span>
+    <button id="btn-reload-ext" class="banner-btn">Recarregar</button>
+  </div>
+
+  <!-- Scope Switcher: Current Tab vs All Open Tabs -->
+  <section class="scope-bar" id="scope-bar">
+    <div class="segmented" role="tablist" aria-label="Escopo das abas">
+      <button class="seg-btn scope-btn active" data-scope="current" role="tab" aria-selected="true">
+        Aba atual <span class="scope-count" id="scope-current-count">0</span>
+      </button>
+      <button class="seg-btn scope-btn" data-scope="all" role="tab" aria-selected="false">
+        Todas as abas <span class="scope-count" id="scope-all-count">0</span>
+      </button>
+    </div>
+    <div class="scope-right">
+      <span id="scope-meta" class="scope-meta"></span>
+      <button id="btn-wake-all-tabs" class="btn-secondary btn-wake hidden" title="Acordar players e iframes preguiçosos de todas as abas abertas (silencioso)">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        </svg>
+        <span>Acordar</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- Category Underline Navigation (Linear/Vercel style — distinct from chips & segmented control) -->
+  <nav class="cat-nav" id="filters">
+    <button class="filter-pill active" data-filter="all">Todos <span class="count" id="count-all">0</span></button>
+    <button class="filter-pill" data-filter="stream">Streams <span class="count" id="count-stream">0</span></button>
+    <button class="filter-pill" data-filter="direct">Mídia <span class="count" id="count-direct">0</span></button>
+    <button class="filter-pill" data-filter="subtitle">Legendas <span class="count" id="count-subtitle">0</span></button>
+    <button class="filter-pill" data-filter="gallery">Galeria <span class="count" id="count-gallery">0</span></button>
+  </nav>
+
+  <!-- Unified Filter & Batch Download Toolbar -->
+  <section id="filter-toolbar" class="filter-toolbar hidden">
+    <div class="filter-row">
+      <div class="search-wrap">
+        <svg class="search-icon ui-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8" />
+          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        </svg>
+        <input id="popup-search" type="search" class="search-input" placeholder="Filtrar por nome, site ou URL..." />
+      </div>
+      <select id="popup-format-select" class="compact-select" title="Filtrar por formato">
+        <option value="all">Formato: Todos</option>
+      </select>
+      <button id="btn-toggle-adv-filters" class="btn-secondary btn-filter-toggle" title="Mais filtros (aba, domínio, tamanho, ordenação e qualidade)">
+        Filtros ▾
+      </button>
+    </div>
+
+    <div id="adv-filters-drawer" class="adv-filters-drawer hidden">
+      <div class="adv-filters-grid">
+        <select id="popup-tab-select" class="compact-select hidden" title="Filtrar por aba aberta">
+          <option value="all">Todas as abas</option>
+        </select>
+        <select id="popup-host-select" class="compact-select" title="Filtrar por domínio/servidor">
+          <option value="all">Todos os sites</option>
+        </select>
+        <select id="popup-min-size" class="compact-select" title="Tamanho mínimo do arquivo">
+          <option value="0">Tamanho: Qualquer</option>
+          <option value="1048576">≥ 1 MB</option>
+          <option value="10485760">≥ 10 MB</option>
+          <option value="52428800">≥ 50 MB</option>
+        </select>
+        <select id="popup-sort" class="compact-select" title="Ordenação">
+          <option value="default">Ordem: Padrão</option>
+          <option value="name_asc">Nome (A–Z)</option>
+          <option value="name_desc">Nome (Z–A)</option>
+          <option value="size_desc">Maior tamanho</option>
+          <option value="format">Formato</option>
+        </select>
+        <select id="popup-quality" class="compact-select" title="Qualidade preferida para streams HLS/DASH em lote">
+          <option value="best">Stream: Melhor</option>
+          <option value="1080">Stream: ≤ 1080p</option>
+          <option value="720">Stream: ≤ 720p</option>
+          <option value="480">Stream: ≤ 480p</option>
+          <option value="360">Stream: ≤ 360p</option>
+        </select>
+      </div>
+      <div class="adv-filters-footer">
+        <span class="muted adv-hint">Separe palavras na busca (ex.: <code>ep 07 mp4</code>)</span>
+        <button id="btn-reset-filters" class="text-btn">Limpar filtros</button>
+      </div>
+    </div>
+
+    <!-- 1-Click Format Chips -->
+    <div id="popup-format-chips" class="popup-format-chips hidden"></div>
+
+    <!-- Smart Batch Download Row -->
+    <div id="popup-batch-bar" class="batch-row hidden">
+      <div class="batch-left-controls">
+        <label class="select-all-label" title="Selecionar ou desmarcar todos os itens filtrados">
+          <input type="checkbox" id="chk-batch-select-all" />
+          <span id="batch-selected-label" class="tabular">0/0</span>
+        </label>
+        <label class="zip-mini-toggle" title="Agrupar todos os itens selecionados em 1 único arquivo .ZIP">
+          <input type="checkbox" id="chk-popup-zip" checked />
+          <span>1 ZIP</span>
+        </label>
+        <button id="btn-clear-active-filters" class="text-btn clear-filters-inline hidden" title="Limpar filtros ativos">
+          Limpar
+        </button>
+      </div>
+      <button id="btn-popup-batch-download" class="btn-primary btn-sm" title="Baixar todos os itens selecionados/filtrados">
+        Baixar 1 ZIP (0)
+      </button>
+    </div>
+  </section>
+
+  <!-- Live Background Downloads & Drive Uploads Tray -->
+  <section id="bg-downloads-tray" class="bg-tray hidden">
+    <div class="bg-tray-header">
+      <strong id="bg-tray-title">Downloads em segundo plano</strong>
+      <button id="btn-clear-done-bg" class="text-btn">Limpar concluídos</button>
+    </div>
+    <div id="bg-downloads-list" class="bg-list"></div>
+  </section>
+
+  <!-- Context Banner -->
+  <div id="context-banner" class="banner hidden"></div>
+
+  <!-- MSE Buffer Capture Bar -->
+  <section id="mse-panel" class="mse-panel hidden">
+    <div class="mse-top">
+      <label class="mse-toggle">
+        <input type="checkbox" id="chk-mse-capture" />
+        <span><strong>Captura MSE (Buffer)</strong></span>
+      </label>
+      <span id="mse-status-badge" class="status-tag">Inativo</span>
+    </div>
+    <div id="mse-details" class="mse-details">
+      Ative e dê play para gravar streams <code>blob:</code> direto da memória do player e exportar em <code>.mp4</code>.
+    </div>
+    <div id="mse-actions" class="mse-actions hidden">
+      <button id="btn-mse-export" class="btn-primary btn-sm">Salvar MP4 (Mux)</button>
+      <button id="btn-mse-clear" class="btn-secondary btn-sm">Limpar buffer</button>
+    </div>
+  </section>
+
+  <!-- Main Content -->
+  <main class="content">
+    <div id="media-list" class="media-list"></div>
+
+    <!-- Gallery Panel -->
+    <div id="gallery-panel" class="gallery-panel hidden">
+      <div class="gallery-toolbar">
+        <label class="select-all-label">
+          <input type="checkbox" id="chk-gallery-all" checked />
+          <span id="gallery-selected-label" class="tabular">0 selecionadas</span>
+        </label>
+        <button id="btn-gallery-download" class="btn-primary btn-sm">Baixar 1 ZIP (0)</button>
+      </div>
+      <div id="gallery-grid" class="gallery-grid"></div>
+    </div>
+
+    <!-- Empty State -->
+    <div id="empty-state" class="empty-state hidden">
+      <div class="empty-icon">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="4" width="20" height="16" rx="3" />
+          <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none" />
+        </svg>
+      </div>
+      <h2 id="empty-title">Nenhuma mídia detectada ainda</h2>
+      <p id="empty-desc">Dê <strong>play</strong> no vídeo da página ou clique em reescanear. Você também pode alternar para <strong>Todas as abas</strong> acima ou abrir <strong>Lote</strong>.</p>
+      <button id="btn-empty-switch-all" class="btn-secondary btn-sm empty-cta hidden" type="button">Ver mídias das outras abas</button>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-left">
+      <button id="btn-batch-footer" class="footer-link">Múltiplas páginas</button>
+      <span class="footer-sep">·</span>
+      <button id="btn-manual-stream" class="footer-link">Manual HLS/DASH</button>
+      <span class="footer-sep">·</span>
+      <button id="btn-toggle-mse-panel" class="footer-link">MSE</button>
+    </div>
+    <span class="footer-version">Open-source · MIT</span>
+  </footer>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

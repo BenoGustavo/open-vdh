@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenVDH — Scanner de Múltiplas Páginas &amp; Download em Lote</title>
+  <link rel="stylesheet" href="../shared/design-system.css" />
+  <link rel="stylesheet" href="batch.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="top-header">
+      <div class="brand">
+        <img src="../icons/icon48.png" alt="OpenVDH" class="brand-icon" />
+        <div>
+          <h1>OpenVDH — Múltiplas Páginas &amp; Lote</h1>
+          <p class="subtitle">Cole vários links, escaneie iframes/players JS ou colete tudo de todas as abas abertas</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <button id="btn-theme" class="icon-btn" title="Alternar tema"></button>
+        <span class="pill-badge">OpenVDH v3.0</span>
+      </div>
+    </header>
+
+    <!-- Stale Service Worker auto-guard banner -->
+    <div id="sw-stale-banner" class="stale-banner hidden">
+      <span>O Service Worker em memória está numa versão anterior. Recarregue a extensão para ativar todos os recursos de lote.</span>
+      <button id="btn-reload-ext" class="btn btn-primary btn-sm">Recarregar extensão agora</button>
+    </div>
+
+    <!-- Multi-URL Input Card -->
+    <section class="card">
+      <div class="section-top">
+        <h2><span class="step-num">1</span> Links das páginas <span class="muted">(1 URL por linha)</span></h2>
+        <div class="quick-btns">
+          <button id="btn-collect-open-tabs" class="btn btn-primary btn-sm" title="Puxa instantaneamente todas as mídias já detectadas nas abas abertas (sem recarregar páginas)">Coletar mídias das abas abertas</button>
+          <button id="btn-import-tabs" class="btn btn-secondary btn-sm">Importar URLs das abas</button>
+          <button id="btn-clear-urls" class="btn btn-secondary btn-sm">Limpar</button>
+        </div>
+      </div>
+
+      <textarea
+        id="input-urls"
+        rows="5"
+        placeholder="https://site.com/episodio-1&#10;https://site.com/episodio-2&#10;https://site.com/galeria-3&#10;https://cdn.site.com/stream/master.m3u8"
+      ></textarea>
+
+      <div class="scan-controls">
+        <div class="scan-options">
+          <label class="inline-opt">
+            <span>Modo de scan:</span>
+            <select id="select-scan-mode">
+              <option value="auto" selected>Auto Inteligente (HTML + Iframes → Aba oculta se precisar)</option>
+              <option value="deep">Profundo (Abas ocultas + Players JS / Click Play)</option>
+              <option value="fast">Rápido (HTML + Iframes + JSON/Base64)</option>
+            </select>
+          </label>
+          <label class="chk-opt">
+            <input type="checkbox" id="chk-include-images" checked />
+            <span>Incluir imagens / galerias</span>
+          </label>
+        </div>
+        <div class="scan-btns">
+          <button id="btn-scan" class="btn btn-primary">Escanear páginas</button>
+          <button id="btn-stop-scan" class="btn btn-danger hidden">Parar scan</button>
+        </div>
+      </div>
+
+      <!-- Scan Progress -->
+      <div id="scan-progress" class="scan-progress hidden">
+        <div class="progress-row">
+          <span id="scan-status">Escaneando...</span>
+          <strong id="scan-count">0 / 0</strong>
+        </div>
+        <div class="progress-track">
+          <div id="scan-bar" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Results & Batch Download Card -->
+    <section id="results-section" class="card hidden">
+      <div class="section-top">
+        <h2><span class="step-num">2</span> Mídias encontradas <span id="total-found-badge" class="count-badge">0</span></h2>
+        <div class="quick-btns">
+          <button id="btn-copy-urls" class="btn btn-secondary btn-sm">Copiar URLs selecionadas</button>
+          <button id="btn-copy-ytdlp" class="btn btn-secondary btn-sm">Copiar lista yt-dlp</button>
+        </div>
+      </div>
+
+      <!-- Category Filter Tabs -->
+      <div class="cat-tabs" id="cat-tabs">
+        <button class="cat-pill active" data-cat="all">Todos <span id="cat-all">0</span></button>
+        <button class="cat-pill" data-cat="stream">Streams (HLS/DASH) <span id="cat-stream">0</span></button>
+        <button class="cat-pill" data-cat="video">Vídeos <span id="cat-video">0</span></button>
+        <button class="cat-pill" data-cat="audio">Áudio <span id="cat-audio">0</span></button>
+        <button class="cat-pill" data-cat="subtitle">Legendas <span id="cat-subtitle">0</span></button>
+        <button class="cat-pill" data-cat="image">Imagens <span id="cat-image">0</span></button>
+      </div>
+
+      <!-- Format + Source Page + Search Filters -->
+      <div class="filter-bar">
+        <div class="filter-field">
+          <label for="select-format">Formato exato</label>
+          <select id="select-format">
+            <option value="all">Todos os formatos</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="select-page">Página de origem</label>
+          <select id="select-page">
+            <option value="all">Todas as páginas</option>
+          </select>
+        </div>
+        <div class="filter-field search-field">
+          <label for="input-search">Filtrar por nome ou URL</label>
+          <input id="input-search" type="text" placeholder="Ex.: 1080p, aula, .mp4..." />
+        </div>
+      </div>
+
+      <!-- Dynamic Format Quick Chips -->
+      <div id="format-chips" class="format-chips"></div>
+
+      <!-- Batch Download Action Bar -->
+      <div class="batch-bar">
+        <div class="batch-select-group">
+          <button id="btn-select-filtered" class="btn btn-secondary btn-sm">Selecionar filtrados</button>
+          <button id="btn-deselect-filtered" class="btn btn-secondary btn-sm">Desmarcar filtrados</button>
+          <span id="selected-summary" class="muted">0 selecionados</span>
+        </div>
+
+        <div class="batch-download-group">
+          <label class="inline-opt" title="Enviar para o computador local ou direto para sua conta Google Drive conectada no pop-up">
+            <span>Destino:</span>
+            <select id="select-destination">
+              <option value="local">💻 Computador</option>
+              <option value="gdrive">☁️ Google Drive</option>
+              <option value="both">💻 + ☁️ Ambos</option>
+            </select>
+          </label>
+          <label class="chk-opt" title="Empacota todos os arquivos verificados em 1 único download .ZIP sem disparar vários downloads">
+            <input type="checkbox" id="chk-pack-zip" checked />
+            <span><strong>1 único .ZIP</strong></span>
+          </label>
+          <label class="inline-opt">
+            <span>Qualidade HLS/DASH:</span>
+            <select id="select-quality">
+              <option value="best" selected>Melhor</option>
+              <option value="1080">Até 1080p</option>
+              <option value="720">Até 720p</option>
+              <option value="480">Até 480p</option>
+              <option value="lowest">Menor</option>
+            </select>
+          </label>
+          <input id="input-subfolder" type="text" class="subfolder-input" value="OpenVDH_Lote" title="Nome do arquivo .zip (ou subpasta se desmarcar ZIP)" placeholder="Nome do ZIP / pasta" />
+          <button id="btn-batch-download" class="btn btn-primary" disabled>⬇ Baixar 1 ZIP (0)</button>
+          <button id="btn-batch-stop" class="btn btn-danger hidden">Cancelar</button>
+        </div>
+      </div>
+
+      <!-- Batch Queue Progress Banner -->
+      <div id="batch-progress" class="scan-progress hidden">
+        <div class="progress-row">
+          <span id="batch-status">Baixando fila em lote...</span>
+          <strong id="batch-count">0 / 0</strong>
+        </div>
+        <div class="progress-track">
+          <div id="batch-bar" class="progress-fill green" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <!-- Results List -->
+      <div id="items-list" class="items-list"></div>
+      <div id="no-match" class="empty-note hidden">Nenhum item corresponde aos filtros atuais.</div>
+    </section>
+
+    <!-- Scan Errors / Summary Log -->
+    <section id="log-section" class="card hidden">
+      <div class="section-top">
+        <h2>Resumo por página</h2>
+      </div>
+      <div id="page-log" class="page-log"></div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script type="module" src="batch.js"></script>
+</body>
+</html>
