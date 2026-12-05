@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenVDH — Downloader HLS &amp; DASH</title>
+  <link rel="stylesheet" href="../shared/design-system.css" />
+  <link rel="stylesheet" href="downloader.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="top-header">
+      <div class="brand">
+        <img src="../icons/icon48.png" alt="OpenVDH" class="brand-icon" />
+        <div>
+          <h1>OpenVDH — Downloader HLS &amp; DASH</h1>
+          <p class="subtitle">Remux MP4 nativo (.ts / fMP4 → .mp4) · Mesclagem automática Vídeo + Áudio · AES-128</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <button id="btn-theme" class="icon-btn" title="Alternar tema"></button>
+        <span id="protocol-pill" class="pill-badge">HLS / DASH</span>
+      </div>
+    </header>
+
+    <!-- Source Card -->
+    <section class="card">
+      <h2 class="card-heading">Origem do stream (.m3u8 ou .mpd)</h2>
+      <div class="form-grid">
+        <div class="field">
+          <label for="input-url">URL da playlist HLS (.m3u8) ou manifesto DASH (.mpd)</label>
+          <input id="input-url" type="url" placeholder="https://exemplo.com/stream/master.m3u8 ou manifest.mpd" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="input-title">Nome base do arquivo</label>
+            <input id="input-title" type="text" placeholder="meu-video" />
+          </div>
+          <div class="field">
+            <label for="input-referer">Referer (opcional — para CDNs protegidos)</label>
+            <input id="input-referer" type="url" placeholder="https://site-de-origem.com/" />
+          </div>
+        </div>
+        <div class="form-actions">
+          <button id="btn-analyze" class="btn btn-primary">Analisar stream</button>
+          <button id="btn-copy-ffmpeg" class="btn btn-secondary hidden">Copiar FFmpeg</button>
+          <button id="btn-copy-ytdlp" class="btn btn-secondary hidden">Copiar yt-dlp</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="alert-box" class="alert hidden"></div>
+
+    <!-- Quality & Audio Selector -->
+    <section id="master-section" class="card hidden">
+      <div class="section-header">
+        <h2 class="card-heading">Qualidades de vídeo disponíveis</h2>
+        <span id="variant-count" class="muted"></span>
+      </div>
+      <div id="variant-list" class="variant-list"></div>
+
+      <!-- Separate Audio Track Selector (HLS #EXT-X-MEDIA or DASH Audio AdaptationSet) -->
+      <div id="audio-track-box" class="audio-box hidden">
+        <div class="audio-box-header">
+          <strong>Faixa de áudio separada detectada</strong>
+          <span class="badge-ok">Mux MP4 automático pronto</span>
+        </div>
+        <p class="muted small">
+          Este stream entrega vídeo e áudio separados. Com a mesclagem automática ativada abaixo, o OpenVDH baixa ambas as faixas e entrega <strong>um único arquivo .mp4 com som</strong> sem recodificação.
+        </p>
+        <div class="audio-controls">
+          <select id="select-audio-track"></select>
+          <button id="btn-download-audio-only" class="btn btn-secondary">Baixar só o áudio</button>
+        </div>
+      </div>
+
+      <!-- Subtitles inside manifest -->
+      <div id="subtitles-box" class="subtitles-box hidden">
+        <strong>Legendas embutidas no manifesto</strong>
+        <div id="subtitles-list" class="subtitles-list"></div>
+      </div>
+    </section>
+
+    <!-- Stream Details & Download Controls -->
+    <section id="media-section" class="card hidden">
+      <div class="section-header">
+        <h2 class="card-heading">Detalhes do stream selecionado</h2>
+        <span id="stream-badge" class="pill-badge">VOD</span>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat">
+          <span class="stat-label">Segmentos</span>
+          <strong id="stat-segments">—</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Duração</span>
+          <strong id="stat-duration">—</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Saída</span>
+          <strong id="stat-container">—</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Proteção</span>
+          <strong id="stat-crypto">—</strong>
+        </div>
+      </div>
+
+      <div id="media-warning" class="inline-warn hidden"></div>
+
+      <div class="download-options">
+        <div class="option-item">
+          <label for="select-threads">Threads</label>
+          <select id="select-threads">
+            <option value="2">2</option>
+            <option value="4">4</option>
+            <option value="5" selected>5 (recomendado)</option>
+            <option value="8">8 (rápido)</option>
+          </select>
+        </div>
+        <label class="checkbox-label">
+          <input type="checkbox" id="chk-remux-mp4" checked />
+          <span>Remux automático para <strong>.mp4</strong> buscável</span>
+        </label>
+        <label class="checkbox-label hidden" id="merge-audio-wrap">
+          <input type="checkbox" id="chk-merge-audio" checked />
+          <span>Mesclar vídeo + áudio em um único <strong>.mp4</strong></span>
+        </label>
+        <label class="checkbox-label" id="disk-stream-wrap">
+          <input type="checkbox" id="chk-disk-stream" />
+          <span>Gravar bruto direto em disco (baixo uso de RAM &gt; 1 GB)</span>
+        </label>
+      </div>
+
+      <div class="download-controls">
+        <button id="btn-start" class="btn btn-primary btn-lg">Baixar vídeo (.mp4)</button>
+        <button id="btn-pause" class="btn btn-secondary hidden">Pausar</button>
+        <button id="btn-cancel" class="btn btn-danger hidden">Cancelar</button>
+      </div>
+
+      <div id="progress-box" class="progress-box hidden">
+        <div class="progress-top">
+          <span id="progress-status">Preparando...</span>
+          <strong id="progress-percent">0%</strong>
+        </div>
+        <div class="progress-track">
+          <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div class="progress-meta">
+          <span id="progress-segments">0 / 0 segmentos</span>
+          <span id="progress-bytes">0 B</span>
+          <span id="progress-speed">0 B/s</span>
+          <span id="progress-eta">ETA —</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script type="module" src="downloader.js"></script>
+</body>
+</html>
