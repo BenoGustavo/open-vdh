@@ -58,6 +58,7 @@ jobs:
         run: |
           export CHROME_BIN="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
           echo "Using browser: $CHROME_BIN"
+          "$CHROME_BIN" --version
           node <<'EOF'
           const http = require('http');
           const fs = require('fs');
@@ -81,14 +82,18 @@ jobs:
             (function () {
               const outEl = document.getElementById('output');
               let sent = false;
+              const post = (body) => {
+                if (sent) return;
+                sent = true;
+                fetch('/__ci_done', { method: 'POST', body }).catch(() => {});
+              };
               const check = () => {
                 if (sent || !outEl) return;
                 const txt = outEl.textContent || '';
-                if (/TEST_SUMMARY:\\s*\\d+\\/\\d+\\s+PASSED,\\s*\\d+\\s+FAILED/.test(txt)) {
-                  sent = true;
-                  fetch('/__ci_done', { method: 'POST', body: txt }).catch(() => {});
-                }
+                if (/TEST_SUMMARY:\\s*\\d+\\/\\d+\\s+PASSED,\\s*\\d+\\s+FAILED/.test(txt)) post(txt);
               };
+              window.addEventListener('error', (e) => post('PAGE_ERROR: ' + (e.message || e)));
+              window.addEventListener('unhandledrejection', (e) => post('UNHANDLED_REJECTION: ' + (e.reason?.stack || e.reason || e)));
               const mo = new MutationObserver(check);
               mo.observe(outEl, { childList: true, characterData: true, subtree: true });
               setInterval(check, 200);
@@ -97,13 +102,16 @@ jobs:
 
           let chromeProc = null;
           let finished = false;
+          let errBuf = '';
 
           const finish = (code, msg) => {
             if (finished) return;
             finished = true;
             clearTimeout(hardTimeout);
             if (msg) console.log(msg);
+            if (code !== 0 && errBuf) console.error('Chrome stderr:\n' + errBuf);
             try { chromeProc?.kill('SIGKILL'); } catch {}
+            try { server.closeAllConnections?.(); } catch {}
             server.close(() => {
               try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
               process.exit(code);
@@ -135,6 +143,7 @@ jobs:
               return;
             }
             if (rel === '/tests/test-runner.html') {
+              console.log('[CI] Serving /tests/test-runner.html to Headless Chrome');
               const html = fs.readFileSync(filePath, 'utf8').replace('</body>', beaconScript + '\n</body>');
               res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
               res.end(html);
@@ -146,26 +155,27 @@ jobs:
 
           const hardTimeout = setTimeout(() => {
             finish(1, 'Timed out waiting for TEST_SUMMARY from Headless Chrome!');
-          }, 60000);
+          }, 40000);
 
           server.listen(0, '127.0.0.1', () => {
             const port = server.address().port;
             const url = 'http://127.0.0.1:' + port + '/tests/test-runner.html';
             chromeProc = spawn(process.env.CHROME_BIN, [
               '--headless=new',
+              '--remote-debugging-port=0',
+              '--no-first-run',
+              '--no-default-browser-check',
               '--no-sandbox',
               '--disable-gpu',
               '--disable-dev-shm-usage',
-              '--disable-audio-output',
+              '--mute-audio',
               '--autoplay-policy=no-user-gesture-required',
               '--user-data-dir=' + profileDir,
               url
             ], { stdio: ['ignore', 'ignore', 'pipe'] });
-            let errBuf = '';
             chromeProc.stderr.on('data', (d) => { errBuf = (errBuf + d).slice(-4000); });
             chromeProc.on('exit', (code) => {
               if (!finished) {
-                console.error(errBuf);
                 finish(1, 'Chrome exited unexpectedly with code ' + code);
               }
             });
