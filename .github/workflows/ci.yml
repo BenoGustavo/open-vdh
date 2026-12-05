@@ -61,9 +61,12 @@ jobs:
           node <<'EOF'
           const http = require('http');
           const fs = require('fs');
+          const os = require('os');
           const path = require('path');
-          const { execFile } = require('child_process');
+          const { spawn } = require('child_process');
+
           const root = process.cwd();
+          const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvdh-chrome-'));
           const mime = {
             '.html': 'text/html; charset=utf-8',
             '.js': 'application/javascript; charset=utf-8',
@@ -72,45 +75,98 @@ jobs:
             '.png': 'image/png',
             '.svg': 'image/svg+xml'
           };
+
+          const beaconScript = `
+          <script>
+            (function () {
+              const outEl = document.getElementById('output');
+              let sent = false;
+              const check = () => {
+                if (sent || !outEl) return;
+                const txt = outEl.textContent || '';
+                if (/TEST_SUMMARY:\\s*\\d+\\/\\d+\\s+PASSED,\\s*\\d+\\s+FAILED/.test(txt)) {
+                  sent = true;
+                  fetch('/__ci_done', { method: 'POST', body: txt }).catch(() => {});
+                }
+              };
+              const mo = new MutationObserver(check);
+              mo.observe(outEl, { childList: true, characterData: true, subtree: true });
+              setInterval(check, 200);
+            })();
+          </script>`;
+
+          let chromeProc = null;
+          let finished = false;
+
+          const finish = (code, msg) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(hardTimeout);
+            if (msg) console.log(msg);
+            try { chromeProc?.kill('SIGKILL'); } catch {}
+            server.close(() => {
+              try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
+              process.exit(code);
+            });
+          };
+
           const server = http.createServer((req, res) => {
             const rel = decodeURIComponent((req.url || '/').split('?')[0]);
+            if (req.method === 'POST' && rel === '/__ci_done') {
+              let body = '';
+              req.on('data', (chunk) => { body += chunk; });
+              req.on('end', () => {
+                res.writeHead(204);
+                res.end();
+                console.log(body);
+                const summary = body.match(/TEST_SUMMARY:\s*(\d+)\/(\d+)\s+PASSED,\s*(\d+)\s+FAILED/);
+                if (!summary || Number(summary[3]) !== 0 || Number(summary[1]) !== Number(summary[2])) {
+                  finish(1, 'Automated test suite failed!');
+                } else {
+                  finish(0, 'All ' + summary[1] + '/' + summary[2] + ' Chromium tests passed!');
+                }
+              });
+              return;
+            }
             const filePath = path.resolve(root, '.' + rel);
             if (!filePath.startsWith(root) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
               res.writeHead(404);
               res.end('Not Found');
               return;
             }
+            if (rel === '/tests/test-runner.html') {
+              const html = fs.readFileSync(filePath, 'utf8').replace('</body>', beaconScript + '\n</body>');
+              res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+              res.end(html);
+              return;
+            }
             res.writeHead(200, { 'Content-Type': mime[path.extname(filePath)] || 'application/octet-stream' });
             fs.createReadStream(filePath).pipe(res);
           });
+
+          const hardTimeout = setTimeout(() => {
+            finish(1, 'Timed out waiting for TEST_SUMMARY from Headless Chrome!');
+          }, 60000);
+
           server.listen(0, '127.0.0.1', () => {
             const port = server.address().port;
             const url = 'http://127.0.0.1:' + port + '/tests/test-runner.html';
-            execFile(process.env.CHROME_BIN, [
+            chromeProc = spawn(process.env.CHROME_BIN, [
               '--headless=new',
               '--no-sandbox',
               '--disable-gpu',
               '--disable-dev-shm-usage',
               '--disable-audio-output',
-              '--virtual-time-budget=30000',
-              '--dump-dom',
+              '--autoplay-policy=no-user-gesture-required',
+              '--user-data-dir=' + profileDir,
               url
-            ], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, timeout: 90000 }, (err, stdout, stderr) => {
-              server.close();
-              const out = stdout || '';
-              const preMatch = out.match(/<pre id="output">([\s\S]*?)<\/pre>/);
-              const logText = preMatch ? preMatch[1] : out;
-              console.log(logText);
-              if (err) {
-                console.error('Chrome execution error:', err.message);
-                if (stderr) console.error(stderr.slice(-2000));
-                process.exitCode = 1;
-                return;
-              }
-              const summary = logText.match(/TEST_SUMMARY:\s*(\d+)\/(\d+)\s+PASSED,\s*(\d+)\s+FAILED/);
-              if (!summary || Number(summary[3]) !== 0 || Number(summary[1]) !== Number(summary[2])) {
-                console.error('Automated test suite failed!');
-                process.exitCode = 1;
+            ], { stdio: ['ignore', 'ignore', 'pipe'] });
+            let errBuf = '';
+            chromeProc.stderr.on('data', (d) => { errBuf = (errBuf + d).slice(-4000); });
+            chromeProc.on('exit', (code) => {
+              if (!finished) {
+                console.error(errBuf);
+                finish(1, 'Chrome exited unexpectedly with code ' + code);
               }
             });
           });
