@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "OpenVDH — Open Video Downloader",
+  "version": "3.0.0",
+  "description": "Downloader open-source completo: detecta e baixa vídeos MP4/WebM, streams HLS/DASH com mux MP4 nativo, lote 1-ZIP, todas as abas e upload direto para Google Drive.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "OpenVDH — Mídias detectadas",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/mse-hook.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/page-bridge.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "ISOLATED"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["shared/mp4-muxer.js"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ],
+  "permissions": [
+    "webRequest",
+    "downloads",
+    "tabs",
+    "storage",
+    "scripting",
+    "declarativeNetRequestWithHostAccess",
+    "nativeMessaging",
+    "offscreen",
+    "identity"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ]
+}
