@@ -3,3 +3,5 @@ Thumbs.db
 *.crx
 *.pem
 *.zip
+.worktrees/
+.superpowers/
