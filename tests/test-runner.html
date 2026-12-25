@@ -93,9 +93,18 @@
       buildGoogleOAuthUrl,
       parseOAuthFragment,
       parseDriveRangeHeader,
+      scrubSensitiveTokens,
+      inferDriveMimeType,
       ensureDriveFolderPath,
       uploadBlobToGoogleDrive
     } from '../shared/gdrive-client.js';
+
+    import {
+      parseYouTubeUrl,
+      isYouTubeUrl,
+      isYouTubePlaylistUrl,
+      normalizeProbeCacheKey
+    } from '../shared/youtube-utils.js';
 
     const results = [];
     const suiteKeepAlive = setInterval(() => {}, 10);
@@ -1121,6 +1130,72 @@ s1.ts
         assertEq(uploaded.id, 'drv_file_99', 'returns Google Drive file ID');
         assertEq(uploaded.webViewLink, 'https://drive.google.com/file/d/drv_file_99/view', 'returns Drive webViewLink');
         assert(progressEvents[progressEvents.length - 1] === 100, 'reaches 100% upload progress');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    await test('v3.1 shared: youtube-utils classifier & gdrive-client 308/401/token-scrub fixes in Chromium', async () => {
+      assertEq(isYouTubeUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s'), true, 'detects YouTube URL');
+      assertEq(isYouTubeUrl('https://vimeo.com/12345'), false, 'rejects non-YouTube URL');
+      assertEq(parseYouTubeUrl('https://youtube.com/shorts/abcDEF12345?feature=share').kind, 'short', 'classifies Shorts');
+      assertEq(parseYouTubeUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ').isMix, true, 'flags Mix');
+      assertEq(parseYouTubeUrl('https://www.youtube.com/playlist?list=WL').privateListKind, 'WL', 'flags Watch Later');
+      assertEq(isYouTubePlaylistUrl('https://www.youtube.com/playlist?list=PL1234567890abcdef'), true, 'accepts real playlist');
+      assertEq(isYouTubePlaylistUrl('https://www.youtube.com/playlist?list=WL'), false, 'excludes private list');
+      assertEq(
+        normalizeProbeCacheKey('https://youtu.be/dQw4w9WgXcQ?list=PL1234567890abcdef'),
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        'normalizes cache key'
+      );
+
+      assertEq(inferDriveMimeType('ep01.MKV'), 'video/x-matroska', 'infers MKV MIME');
+      assertEq(scrubSensitiveTokens('err ya29.abc Bearer xyz'), 'err [REDACTED] [REDACTED]', 'scrubs secrets');
+
+      const origFetch = globalThis.fetch;
+      const authHeaders = [];
+      let putCalls = 0;
+      let refreshCalls = 0;
+      globalThis.fetch = async (url, opts = {}) => {
+        const u = String(url);
+        const auth = opts.headers?.Authorization || '';
+        authHeaders.push(auth);
+        if (u.includes('uploadType=resumable') && opts.method === 'POST') {
+          return new Response('', { status: 200, headers: { Location: 'https://upload.session.test/v31' } });
+        }
+        if (u === 'https://upload.session.test/v31' && opts.method === 'PUT') {
+          const cr = opts.headers?.['Content-Range'] || '';
+          if (cr.startsWith('bytes */')) {
+            return new Response('', { status: 308 });
+          }
+          putCalls++;
+          if (putCalls === 1) {
+            return new Response('', { status: 308 }); // Missing Range must reset to 0
+          }
+          if (putCalls === 2) {
+            assertEq(cr, 'bytes 0-99/100', 'resends from byte 0 after missing Range 308');
+            return new Response('', { status: 401 });
+          }
+          assertEq(auth, 'Bearer ya29.newtok', 'retries PUT with refreshed token');
+          return new Response(JSON.stringify({ id: 'drv_v31', name: 'ok.mp4', size: '100' }), { status: 200 });
+        }
+        return new Response('unexpected', { status: 404 });
+      };
+
+      try {
+        const res = await uploadBlobToGoogleDrive({
+          blob: new Blob([new Uint8Array(100)], { type: 'video/mp4' }),
+          filename: 'ok.mp4',
+          accessToken: 'ya29.oldtok',
+          chunkSize: 256 * 1024,
+          onTokenExpired: async () => {
+            refreshCalls++;
+            return 'ya29.newtok';
+          }
+        });
+        assertEq(res.id, 'drv_v31', 'completes upload after 308 missing Range + 401 refresh');
+        assertEq(refreshCalls, 1, 'refreshes token once');
+        assert(authHeaders.every((h) => h.startsWith('Bearer ')), 'every request carries Authorization Bearer');
       } finally {
         globalThis.fetch = origFetch;
       }

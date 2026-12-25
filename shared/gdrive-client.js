@@ -10,6 +10,37 @@ const DRIVE_SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.goo
 // Google Drive Resumable Upload requires every non-final chunk to be an exact multiple of 256 KiB.
 export const DRIVE_CHUNK_SIZE = 16 * 256 * 1024; // 4 MiB
 
+const DRIVE_MIME_BY_EXT = {
+  '.mp4': 'video/mp4',
+  '.mkv': 'video/x-matroska',
+  '.webm': 'video/webm',
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.srt': 'application/x-subrip',
+  '.vtt': 'text/vtt',
+  '.zip': 'application/zip'
+};
+
+/**
+ * Redacts Google OAuth access tokens and Bearer header values from error/log messages.
+ */
+export function scrubSensitiveTokens(text) {
+  return String(text ?? '')
+    .replace(/ya29\.[A-Za-z0-9._-]+/g, '[REDACTED]')
+    .replace(/Bearer\s+\S+/gi, '[REDACTED]');
+}
+
+/**
+ * Infers a Google Drive MIME type from a filename extension.
+ */
+export function inferDriveMimeType(filename) {
+  const leaf = String(filename || '').split(/[\\/]/).pop() || '';
+  const dot = leaf.lastIndexOf('.');
+  if (dot < 0) return 'application/octet-stream';
+  const ext = leaf.slice(dot).toLowerCase();
+  return DRIVE_MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
 /**
  * Returns the exact chromiumapp.org redirect URI that must be added to the user's
  * Google Cloud OAuth 2.0 Web Application Client ID.
@@ -379,9 +410,18 @@ export async function ensureDriveFolderPath({
   };
 }
 
+function normalizeUploadedFile(fileData, leafName, totalBytes) {
+  return {
+    id: fileData.id,
+    name: fileData.name || leafName,
+    size: Number(fileData.size) || totalBytes,
+    webViewLink: fileData.webViewLink || `https://drive.google.com/file/d/${fileData.id}/view`
+  };
+}
+
 /**
- * Uploads any Blob directly to Google Drive using the Resumable Upload API v3
- * in 4 MiB chunks (256 KiB aligned) with live progress, pause/resume, cancel,
+ * Uploads any Blob or async disk-slice adapter directly to Google Drive using the Resumable
+ * Upload API v3 in 4 MiB chunks (256 KiB aligned) with live progress, pause/resume, cancel,
  * HTTP 308 resume recovery, and automatic 401 token refresh.
  */
 export async function uploadBlobToGoogleDrive({
@@ -391,6 +431,8 @@ export async function uploadBlobToGoogleDrive({
   accessToken,
   folderId = '',
   chunkSize = DRIVE_CHUNK_SIZE,
+  uploadBaseUrl = DRIVE_UPLOAD_BASE,
+  tokenRefreshTimeoutMs = 20_000,
   onProgress = () => {},
   signal = null,
   waitIfPaused = async () => {},
@@ -400,15 +442,36 @@ export async function uploadBlobToGoogleDrive({
   if (!accessToken) throw new Error('Token do Google Drive ausente.');
 
   const leafName = String(filename || 'video.mp4').split(/[\\/]/).pop() || 'video.mp4';
-  const resolvedMime = mimeType || blob.type || 'application/octet-stream';
+  const resolvedMime = mimeType || blob.type || inferDriveMimeType(leafName);
   const totalBytes = blob.size;
+  const uploadBase = String(uploadBaseUrl || DRIVE_UPLOAD_BASE).replace(/\/+$/, '');
   let token = accessToken;
 
   // Align non-final chunks strictly to 256 KiB multiples
   const unit = 256 * 1024;
   const alignedChunkSize = Math.max(unit, Math.floor((Number(chunkSize) || DRIVE_CHUNK_SIZE) / unit) * unit);
 
-  const initSession = async () => {
+  const refreshTokenWithTimeout = async () => {
+    if (typeof onTokenExpired !== 'function') return '';
+    const timeoutMs = Math.max(1, Number(tokenRefreshTimeoutMs) || 20_000);
+    let timer = null;
+    try {
+      return await Promise.race([
+        Promise.resolve(onTokenExpired()),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error(`Timeout ao renovar token do Google Drive (${timeoutMs} ms).`);
+            err.noRetry = true;
+            reject(err);
+          }, timeoutMs);
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const initSession = async (allowRefresh = true) => {
     const metadata = {
       name: leafName,
       mimeType: resolvedMime
@@ -418,7 +481,7 @@ export async function uploadBlobToGoogleDrive({
     }
 
     const res = await fetch(
-      `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,size,webViewLink`,
+      `${uploadBase}/files?uploadType=resumable&fields=id,name,size,webViewLink`,
       {
         method: 'POST',
         headers: {
@@ -432,11 +495,11 @@ export async function uploadBlobToGoogleDrive({
       }
     );
 
-    if (res.status === 401 && typeof onTokenExpired === 'function') {
-      const refreshed = await onTokenExpired();
+    if (res.status === 401 && allowRefresh && typeof onTokenExpired === 'function') {
+      const refreshed = await refreshTokenWithTimeout();
       if (refreshed) {
         token = refreshed;
-        return initSession();
+        return initSession(false);
       }
     }
 
@@ -458,15 +521,23 @@ export async function uploadBlobToGoogleDrive({
     return sessionUri;
   };
 
-  const queryUploadedOffset = async (sessionUri) => {
+  const queryUploadedOffset = async (sessionUri, allowRefresh = true) => {
     try {
       const qRes = await fetch(sessionUri, {
         method: 'PUT',
         headers: {
+          Authorization: `Bearer ${token}`,
           'Content-Range': `bytes */${totalBytes}`
         },
         signal: signal || undefined
       });
+      if (qRes.status === 401 && allowRefresh && typeof onTokenExpired === 'function') {
+        const refreshed = await refreshTokenWithTimeout();
+        if (refreshed) {
+          token = refreshed;
+          return queryUploadedOffset(sessionUri, false);
+        }
+      }
       if (qRes.status === 308) {
         const parsed = parseDriveRangeHeader(qRes.headers.get('Range'));
         return parsed ?? 0;
@@ -474,140 +545,171 @@ export async function uploadBlobToGoogleDrive({
       if (qRes.status === 200 || qRes.status === 201) {
         return { completedData: await qRes.json() };
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted || err?.noRetry) throw err;
     }
     return null;
   };
 
-  if (signal?.aborted) throw new DOMException('Upload cancelado.', 'AbortError');
-  const sessionUri = await initSession();
-
-  // Edge case: 0-byte file
-  if (totalBytes === 0) {
-    const emptyRes = await fetch(sessionUri, {
-      method: 'PUT',
-      headers: { 'Content-Type': resolvedMime },
-      body: blob,
-      signal: signal || undefined
-    });
-    if (!emptyRes.ok) throw new Error(`Falha no upload vazio (HTTP ${emptyRes.status}).`);
-    return emptyRes.json();
-  }
-
-  let offset = 0;
-  let retries = 0;
-  const maxRetries = 4;
-  const startedAt = Date.now();
-
-  onProgress({ uploadedBytes: 0, totalBytes, percent: 0, speedBps: 0, etaSeconds: null });
-
-  while (offset < totalBytes) {
+  try {
     if (signal?.aborted) throw new DOMException('Upload cancelado.', 'AbortError');
-    await waitIfPaused();
-    if (signal?.aborted) throw new DOMException('Upload cancelado.', 'AbortError');
+    const sessionUri = await initSession();
 
-    const end = Math.min(offset + alignedChunkSize, totalBytes);
-    const slice = blob.slice(offset, end);
-    const contentRange = `bytes ${offset}-${end - 1}/${totalBytes}`;
-
-    try {
-      const res = await fetch(sessionUri, {
+    // Edge case: 0-byte file (must not send Content-Range: bytes 0--1/0)
+    if (totalBytes === 0) {
+      const emptyRes = await fetch(sessionUri, {
         method: 'PUT',
         headers: {
+          Authorization: `Bearer ${token}`,
           'Content-Type': resolvedMime,
-          'Content-Range': contentRange
+          'Content-Length': '0'
         },
-        body: slice,
+        body: new Uint8Array(0),
         signal: signal || undefined
       });
-
-      if (res.status === 200 || res.status === 201) {
-        const fileData = await res.json();
-        const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
-        onProgress({
-          uploadedBytes: totalBytes,
-          totalBytes,
-          percent: 100,
-          speedBps: totalBytes / elapsedSec,
-          etaSeconds: 0
-        });
-        return {
-          id: fileData.id,
-          name: fileData.name || leafName,
-          size: Number(fileData.size) || totalBytes,
-          webViewLink: fileData.webViewLink || `https://drive.google.com/file/d/${fileData.id}/view`
-        };
-      }
-
-      if (res.status === 308) {
-        retries = 0;
-        const confirmedOffset = parseDriveRangeHeader(res.headers.get('Range'));
-        offset = confirmedOffset !== null ? confirmedOffset : end;
-
-        const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
-        const speedBps = offset / elapsedSec;
-        const percent = Math.min(99, Math.round((offset / totalBytes) * 100));
-        const etaSeconds = speedBps > 0 ? Math.max(0, (totalBytes - offset) / speedBps) : null;
-        onProgress({ uploadedBytes: offset, totalBytes, percent, speedBps, etaSeconds });
-        continue;
-      }
-
-      if (res.status === 401 && typeof onTokenExpired === 'function' && retries < maxRetries) {
-        retries++;
-        const refreshed = await onTokenExpired();
-        if (refreshed) token = refreshed;
-        continue;
-      }
-
-      if ((res.status >= 500 || res.status === 429 || res.status === 408) && retries < maxRetries) {
-        retries++;
-        await new Promise((r) => setTimeout(r, 700 * retries));
-        const synced = await queryUploadedOffset(sessionUri);
-        if (synced && typeof synced === 'object' && synced.completedData) {
-          const d = synced.completedData;
-          return {
-            id: d.id,
-            name: d.name || leafName,
-            size: Number(d.size) || totalBytes,
-            webViewLink: d.webViewLink || `https://drive.google.com/file/d/${d.id}/view`
-          };
-        }
-        if (typeof synced === 'number') offset = synced;
-        continue;
-      }
-
-      let errMsg = `HTTP ${res.status}`;
-      try {
-        const j = await res.json();
-        if (j?.error?.message) errMsg = j.error.message;
-      } catch {
-        // ignore
-      }
-      throw new Error(`Falha ao enviar para o Google Drive: ${errMsg}`);
-    } catch (err) {
-      if (err?.name === 'AbortError' || signal?.aborted) {
-        throw new DOMException('Upload cancelado.', 'AbortError');
-      }
-      if (retries < maxRetries) {
-        retries++;
-        await new Promise((r) => setTimeout(r, 700 * retries));
-        const synced = await queryUploadedOffset(sessionUri);
-        if (synced && typeof synced === 'object' && synced.completedData) {
-          const d = synced.completedData;
-          return {
-            id: d.id,
-            name: d.name || leafName,
-            size: Number(d.size) || totalBytes,
-            webViewLink: d.webViewLink || `https://drive.google.com/file/d/${d.id}/view`
-          };
-        }
-        if (typeof synced === 'number') offset = synced;
-        continue;
-      }
-      throw err;
+      if (!emptyRes.ok) throw new Error(`Falha no upload vazio (HTTP ${emptyRes.status}).`);
+      const normalized = normalizeUploadedFile(await emptyRes.json(), leafName, 0);
+      onProgress({ uploadedBytes: 0, totalBytes: 0, percent: 100, speedBps: 0, etaSeconds: 0 });
+      return normalized;
     }
-  }
 
-  throw new Error('Upload para o Google Drive terminou sem confirmação final.');
+    let offset = 0;
+    let retries = 0;
+    let stalled308Count = 0;
+    const maxRetries = 4;
+    const startedAt = Date.now();
+
+    onProgress({ uploadedBytes: 0, totalBytes, percent: 0, speedBps: 0, etaSeconds: null });
+
+    while (offset < totalBytes) {
+      if (signal?.aborted) throw new DOMException('Upload cancelado.', 'AbortError');
+      await waitIfPaused();
+      if (signal?.aborted) throw new DOMException('Upload cancelado.', 'AbortError');
+
+      const end = Math.min(offset + alignedChunkSize, totalBytes);
+      const slice = await Promise.resolve(blob.slice(offset, end));
+      const contentRange = `bytes ${offset}-${end - 1}/${totalBytes}`;
+
+      try {
+        const res = await fetch(sessionUri, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': resolvedMime,
+            'Content-Range': contentRange
+          },
+          body: slice,
+          signal: signal || undefined
+        });
+
+        if (res.status === 200 || res.status === 201) {
+          const normalized = normalizeUploadedFile(await res.json(), leafName, totalBytes);
+          const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+          onProgress({
+            uploadedBytes: totalBytes,
+            totalBytes,
+            percent: 100,
+            speedBps: totalBytes / elapsedSec,
+            etaSeconds: 0
+          });
+          return normalized;
+        }
+
+        if (res.status === 308) {
+          const confirmedOffset = parseDriveRangeHeader(res.headers.get('Range'));
+          const nextOffset = confirmedOffset !== null ? confirmedOffset : 0;
+          if (nextOffset <= offset) {
+            stalled308Count++;
+            if (stalled308Count >= maxRetries) {
+              const stallErr = new Error(`Upload para o Google Drive estagnado em ${nextOffset} bytes após ${maxRetries} respostas HTTP 308.`);
+              stallErr.noRetry = true;
+              throw stallErr;
+            }
+          } else {
+            stalled308Count = 0;
+            retries = 0;
+          }
+          offset = nextOffset;
+
+          const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+          const speedBps = offset / elapsedSec;
+          const percent = Math.min(99, Math.round((offset / totalBytes) * 100));
+          const etaSeconds = speedBps > 0 ? Math.max(0, (totalBytes - offset) / speedBps) : null;
+          onProgress({ uploadedBytes: offset, totalBytes, percent, speedBps, etaSeconds });
+          continue;
+        }
+
+        if (res.status === 401 && typeof onTokenExpired === 'function' && retries < maxRetries) {
+          retries++;
+          const refreshed = await refreshTokenWithTimeout();
+          if (refreshed) {
+            token = refreshed;
+            const synced = await queryUploadedOffset(sessionUri, false);
+            if (synced && typeof synced === 'object' && synced.completedData) {
+              const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+              onProgress({
+                uploadedBytes: totalBytes,
+                totalBytes,
+                percent: 100,
+                speedBps: totalBytes / elapsedSec,
+                etaSeconds: 0
+              });
+              return normalizeUploadedFile(synced.completedData, leafName, totalBytes);
+            }
+            if (typeof synced === 'number') offset = synced;
+            continue;
+          }
+        }
+
+        if ((res.status >= 500 || res.status === 429 || res.status === 408) && retries < maxRetries) {
+          retries++;
+          await new Promise((r) => setTimeout(r, 700 * retries));
+          const synced = await queryUploadedOffset(sessionUri);
+          if (synced && typeof synced === 'object' && synced.completedData) {
+            return normalizeUploadedFile(synced.completedData, leafName, totalBytes);
+          }
+          if (typeof synced === 'number') offset = synced;
+          continue;
+        }
+
+        let errMsg = `HTTP ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j?.error?.message) errMsg = j.error.message;
+        } catch {
+          // ignore
+        }
+        throw new Error(`Falha ao enviar para o Google Drive: ${errMsg}`);
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) {
+          throw new DOMException('Upload cancelado.', 'AbortError');
+        }
+        if (err?.noRetry) {
+          throw err;
+        }
+        if (retries < maxRetries) {
+          retries++;
+          await new Promise((r) => setTimeout(r, 700 * retries));
+          const synced = await queryUploadedOffset(sessionUri);
+          if (synced && typeof synced === 'object' && synced.completedData) {
+            return normalizeUploadedFile(synced.completedData, leafName, totalBytes);
+          }
+          if (typeof synced === 'number') offset = synced;
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new Error('Upload para o Google Drive terminou sem confirmação final.');
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) {
+      throw new DOMException('Upload cancelado.', 'AbortError');
+    }
+    const scrubbed = new Error(scrubSensitiveTokens(err?.message || String(err)));
+    if (err?.status) scrubbed.status = err.status;
+    throw scrubbed;
+  } finally {
+    token = '';
+  }
 }
