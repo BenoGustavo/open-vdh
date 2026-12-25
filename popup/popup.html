@@ -12,7 +12,7 @@
     <div class="brand">
       <img src="../icons/icon48.png" alt="OpenVDH" class="brand-icon" />
       <div class="brand-text">
-        <h1>OpenVDH <span class="ver-pill">v3.0</span></h1>
+        <h1>OpenVDH <span class="ver-pill">v3.1</span></h1>
       </div>
     </div>
     <div class="header-actions">
@@ -157,7 +157,7 @@
 
   <!-- Stale Service Worker Reload Prompt -->
   <div id="sw-stale-banner" class="banner warn hidden">
-    <span>Service Worker antigo em cache. Recarregue para ativar a v3.0:</span>
+    <span>Service Worker antigo em cache. Recarregue para ativar a v3.1:</span>
     <button id="btn-reload-ext" class="banner-btn">Recarregar</button>
   </div>
 
@@ -300,6 +300,7 @@
 
   <!-- Main Content -->
   <main class="content">
+    <section id="companion-panel" class="companion-panel hidden"></section>
     <div id="media-list" class="media-list"></div>
 
     <!-- Gallery Panel -->
@@ -325,6 +326,7 @@
       <h2 id="empty-title">Nenhuma mídia detectada ainda</h2>
       <p id="empty-desc">Dê <strong>play</strong> no vídeo da página ou clique em reescanear. Você também pode alternar para <strong>Todas as abas</strong> acima ou abrir <strong>Lote</strong>.</p>
       <button id="btn-empty-switch-all" class="btn-secondary btn-sm empty-cta hidden" type="button">Ver mídias das outras abas</button>
+      <button id="btn-empty-companion" class="btn-secondary btn-sm empty-cta hidden" type="button">Extrair via Companion (yt-dlp)</button>
     </div>
   </main>
 
@@ -335,6 +337,8 @@
       <button id="btn-manual-stream" class="footer-link">Manual HLS/DASH</button>
       <span class="footer-sep">·</span>
       <button id="btn-toggle-mse-panel" class="footer-link">MSE</button>
+      <span id="footer-companion-sep" class="footer-sep hidden">·</span>
+      <button id="btn-companion-probe" class="footer-link hidden">Companion (yt-dlp)</button>
     </div>
     <span class="footer-version">Open-source · MIT</span>
   </footer>

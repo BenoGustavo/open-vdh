@@ -11,9 +11,11 @@ import {
   buildSuggestedFilename,
   sanitizeFilename,
   formatBytes,
+  formatDuration,
   buildCliCommands,
   getHostname
 } from '../shared/media-utils.js';
+import { parseYouTubeUrl, isYouTubeUrl } from '../shared/youtube-utils.js';
 import { initTheme } from '../shared/theme.js';
 
 initTheme(document.getElementById('btn-theme'));
@@ -81,6 +83,7 @@ let scanCancelled = false;
 let batchCancelled = false;
 let batchRunning = false;
 let activeZipJobId = null;
+let activeCompanionJobId = null;
 let gdriveConnected = false;
 let toastTimer = null;
 
@@ -117,7 +120,8 @@ async function checkServiceWorkerFreshness() {
     res.capabilities.includes('START_BATCH_ZIP_DOWNLOAD') &&
     res.capabilities.includes('PROBE_DIRECT_MEDIA') &&
     res.capabilities.includes('PAGE_STREAM_PROXY') &&
-    res.capabilities.includes('GOOGLE_DRIVE');
+    res.capabilities.includes('GOOGLE_DRIVE') &&
+    res.capabilities.includes('COMPANION_V31');
   swStaleBanner.classList.toggle('hidden', fresh);
   return fresh;
 }
@@ -159,9 +163,11 @@ function addDiscoveredItems(newItems) {
     };
     allItems.push(normalized);
     if (normalized.category === 'stream' || normalized.category === 'video') {
-      // If real network-verified streams/videos were captured for this page, select those by default
-      // (avoid auto-selecting secondary unverified DOM wrapper URLs).
-      if (!hasNetworkPlayable || normalized.source === 'network' || normalized.source === 'synthetic') {
+      if (normalized.source === 'companion') {
+        if (!normalized.isLive) selectedIds.add(id);
+      } else if (!hasNetworkPlayable || normalized.source === 'network' || normalized.source === 'synthetic') {
+        // If real network-verified streams/videos were captured for this page, select those by default
+        // (avoid auto-selecting secondary unverified DOM wrapper URLs).
         selectedIds.add(id);
       }
     }
@@ -318,7 +324,143 @@ async function verifyFastScanItems(items) {
   return verified;
 }
 
+function mapQualityToCompanionPreset(val) {
+  switch (val) {
+    case '1080': return 'video_1080';
+    case '720': return 'video_720';
+    case '480': return 'video_480';
+    case 'lowest': return 'video_360';
+    case 'audio_m4a': return 'audio_m4a';
+    case 'audio_mp3': return 'audio_mp3';
+    default: return 'best';
+  }
+}
+
+function mapQualityToWebQuality(val) {
+  if (val === 'audio_m4a' || val === 'audio_mp3') return 'best';
+  return val || 'best';
+}
+
+function formatCompanionError(errMsg) {
+  const msg = String(errMsg || '').trim();
+  if (/não instalado|not found|yt-dlp|native messaging|companion app/i.test(msg)) {
+    const extId = chrome?.runtime?.id || '<EXTENSION_ID>';
+    return `${msg || 'Companion ou yt-dlp não instalado.'} Configure com: node companion/setup.mjs install ${extId}`;
+  }
+  return msg || 'Falha ao consultar o Companion.';
+}
+
+async function scanWithCompanion(url) {
+  const parsed = parseYouTubeUrl(url);
+  if (parsed.isYouTube && parsed.kind === 'playlist' && parsed.isPrivateList) {
+    return {
+      url,
+      title: 'Lista privada',
+      count: 0,
+      videoCount: 0,
+      method: 'Companion',
+      error: 'Listas privadas (Assistir mais tarde / Vídeos marcados com Gostei) exigem login e não são extraídas sem cookies.'
+    };
+  }
+  if (parsed.isYouTube && parsed.kind === 'playlist' && parsed.isMix) {
+    return {
+      url,
+      title: 'Mix dinâmico',
+      count: 0,
+      videoCount: 0,
+      method: 'Companion',
+      error: 'Mixes dinâmicos (RD...) são playlists infinitas e não podem ser analisados como playlist fixa.'
+    };
+  }
+
+  if (parsed.isYouTube && parsed.kind === 'playlist') {
+    const res = await sendMessage({ action: 'COMPANION_PROBE_PLAYLIST', url: parsed.playlistUrl || url });
+    if (!res?.ok || !res.data) {
+      return {
+        url,
+        title: 'Playlist YouTube',
+        count: 0,
+        videoCount: 0,
+        method: 'Companion',
+        error: formatCompanionError(res?.error)
+      };
+    }
+    const data = res.data;
+    const entries = (Array.isArray(data.entries) ? data.entries : []).map((entry, idx) => ({
+      source: 'companion',
+      category: 'video',
+      type: 'video',
+      format: 'YT',
+      ext: 'mp4',
+      url: entry.url,
+      title: entry.title || `Vídeo ${idx + 1}`,
+      pageTitle: entry.title || `Vídeo ${idx + 1}`,
+      playlistTitle: data.title || 'Playlist YouTube',
+      playlistIndex: entry.index || idx + 1,
+      duration: entry.duration ?? null,
+      uploader: entry.uploader || data.uploader || '',
+      thumbnail: entry.thumbnail || '',
+      hostname: getHostname(entry.url),
+      pageUrl: url,
+      isLive: false
+    }));
+    const added = addDiscoveredItems(entries);
+    return {
+      url,
+      title: data.title || 'Playlist YouTube',
+      count: added,
+      videoCount: added,
+      method: data.truncated ? `Companion (${entries.length}/${data.totalCount})` : 'Companion (Playlist)',
+      error: added === 0 ? 'Nenhum vídeo disponível nesta playlist.' : ''
+    };
+  }
+
+  const probeUrl = parsed.isYouTube && parsed.canonicalUrl ? parsed.canonicalUrl : url;
+  const res = await sendMessage({ action: 'COMPANION_PROBE', url: probeUrl });
+  if (!res?.ok || !res.data) {
+    return {
+      url,
+      title: getHostname(url),
+      count: 0,
+      videoCount: 0,
+      method: 'Companion',
+      error: formatCompanionError(res?.error)
+    };
+  }
+  const data = res.data;
+  const itemUrl = data.webpageUrl || probeUrl;
+  const item = {
+    source: 'companion',
+    category: 'video',
+    type: 'video',
+    format: parsed.isYouTube ? 'YT' : String(data.extractor || 'YT').toUpperCase().slice(0, 8),
+    ext: 'mp4',
+    url: itemUrl,
+    title: data.title || getHostname(url),
+    pageTitle: data.title || getHostname(url),
+    uploader: data.uploader || '',
+    duration: data.duration ?? null,
+    thumbnail: data.thumbnail || '',
+    hostname: getHostname(itemUrl),
+    pageUrl: url,
+    isLive: Boolean(data.isLive)
+  };
+  const added = addDiscoveredItems([item]);
+  return {
+    url,
+    title: item.title,
+    count: added,
+    videoCount: added,
+    method: 'Companion (yt-dlp)',
+    error: data.isLive ? 'Transmissão ao vivo — não selecionada automaticamente.' : ''
+  };
+}
+
 async function scanSingleUrl(url, mode) {
+  if (mode === 'companion' || (mode === 'auto' && isYouTubeUrl(url))) {
+    return scanWithCompanion(url);
+  }
+
   // Direct media/playlist URL (.m3u8, .mpd, .mp4, .mp3, etc.)
   const directClassified = classifyMedia({ url });
   if (directClassified) {
@@ -451,7 +593,7 @@ async function runMultiPageScan() {
 
   const updateScanProgress = () => {
     const pct = Math.round((completed / urls.length) * 100);
-    const labelMap = { auto: 'Auto Inteligente', deep: 'Abas ocultas', fast: 'HTML + Iframes' };
+    const labelMap = { auto: 'Auto Inteligente', companion: 'Companion (yt-dlp)', deep: 'Abas ocultas', fast: 'HTML + Iframes' };
     scanStatusEl.textContent = scanCancelled
       ? 'Scan interrompido.'
       : `Escaneando (${labelMap[mode] || mode}) — ${allItems.length} itens encontrados`;
@@ -546,7 +688,7 @@ function getFilteredItems() {
     if (currentFormat !== 'all' && item.formatKey !== currentFormat) return false;
     if (currentPageFilter !== 'all' && item.pageUrl !== currentPageFilter) return false;
     if (q) {
-      const hay = `${item.pageTitle || ''} ${item.url || ''} ${item.formatKey || ''} ${item.alt || ''}`.toLowerCase();
+      const hay = `${item.title || ''} ${item.pageTitle || ''} ${item.uploader || ''} ${item.playlistTitle || ''} ${item.url || ''} ${item.formatKey || ''} ${item.alt || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -612,17 +754,29 @@ function rebuildFilterOptions() {
 }
 
 function updateSelectionUi() {
-  const count = selectedIds.size;
+  const chosen = allItems.filter((i) => selectedIds.has(i.id));
+  const count = chosen.length;
+  const cmpCount = chosen.filter((i) => i.source === 'companion').length;
+  const webCount = count - cmpCount;
   selectedSummaryEl.textContent = `${count} ${count === 1 ? 'selecionado' : 'selecionados'}`;
   const dest = selectDestination?.value || 'local';
   const prefix = dest === 'gdrive' || dest === 'both' ? '☁️ ' : '⬇ ';
-  btnBatchDownload.textContent = chkPackZip.checked
-    ? `${prefix}Baixar 1 ZIP (${count})`
-    : `${prefix}Baixar individuais (${count})`;
+  if (cmpCount > 0 && webCount === 0) {
+    btnBatchDownload.textContent = `${prefix}Baixar pasta (${count})`;
+  } else if (cmpCount > 0 && webCount > 0) {
+    btnBatchDownload.textContent = chkPackZip.checked
+      ? `${prefix}Baixar pasta + 1 ZIP (${count})`
+      : `${prefix}Baixar individuais (${count})`;
+  } else {
+    btnBatchDownload.textContent = chkPackZip.checked
+      ? `${prefix}Baixar 1 ZIP (${count})`
+      : `${prefix}Baixar individuais (${count})`;
+  }
   btnBatchDownload.disabled = count === 0 || batchRunning;
 }
 
 function badgeClassFor(item) {
+  if (item.source === 'companion') return 'badge-yt';
   if (item.type === 'hls') return 'badge-hls';
   if (item.type === 'dash') return 'badge-dash';
   if (item.category === 'audio') return 'badge-audio';
@@ -675,17 +829,28 @@ function renderResults() {
       badge.className = `fmt-badge ${badgeClassFor(item)}`;
       badge.textContent = item.formatKey;
 
-      const name = buildSuggestedFilename({
-        pageTitle: item.alt || item.pageTitle,
-        url: item.url,
-        ext: item.type === 'hls' || item.type === 'dash' ? 'mp4' : (item.ext || 'mp4')
-      });
+      const isCompanion = item.source === 'companion';
+      const name = isCompanion
+        ? (item.playlistIndex
+            ? `${String(item.playlistIndex).padStart(2, '0')} - ${item.title || item.pageTitle}`
+            : (item.title || item.pageTitle))
+        : buildSuggestedFilename({
+            pageTitle: item.alt || item.pageTitle,
+            url: item.url,
+            ext: item.type === 'hls' || item.type === 'dash' ? 'mp4' : (item.ext || 'mp4')
+          });
       const title = document.createElement('div');
       title.className = 'item-title';
       title.textContent = name;
       title.title = `${name}\n${item.url}`;
 
       top.append(badge, title);
+      if (isCompanion && item.isLive) {
+        const livePill = document.createElement('span');
+        livePill.className = 'live-pill';
+        livePill.textContent = 'AO VIVO';
+        top.appendChild(livePill);
+      }
 
       const sub = document.createElement('div');
       sub.className = 'item-sub';
@@ -694,9 +859,16 @@ function renderResults() {
       pageLink.href = item.pageUrl;
       pageLink.target = '_blank';
       pageLink.rel = 'noopener noreferrer';
-      pageLink.textContent = item.pageTitle || getHostname(item.pageUrl);
+      pageLink.textContent = isCompanion
+        ? (item.playlistTitle || item.uploader || getHostname(item.pageUrl))
+        : (item.pageTitle || getHostname(item.pageUrl));
       sub.appendChild(pageLink);
 
+      if (isCompanion && item.duration) {
+        const d = document.createElement('span');
+        d.textContent = formatDuration(item.duration);
+        sub.appendChild(d);
+      }
       if (item.size) {
         const s = document.createElement('span');
         s.textContent = formatBytes(item.size);
@@ -798,6 +970,50 @@ async function waitForBgJobCompletion(jobId) {
 async function downloadSingleBatchItem(item) {
   const subfolder = getCleanSubfolder();
   const destination = selectDestination?.value || 'local';
+
+  if (item.source === 'companion') {
+    if (item.isLive) {
+      itemStatusMap.set(item.id, { state: 'err', label: 'Ao vivo (pulado)' });
+      renderResults();
+      showToast('Transmissão ao vivo em andamento — aguarde o VOD finalizar.');
+      return false;
+    }
+    itemStatusMap.set(item.id, { state: 'active', label: 'Iniciando...' });
+    renderResults();
+    const displayTitle = item.playlistIndex
+      ? `${String(item.playlistIndex).padStart(2, '0')} - ${item.title || item.pageTitle}`
+      : (item.title || item.pageTitle || 'video');
+    const res = await sendMessage({
+      action: 'COMPANION_DOWNLOAD',
+      url: item.url,
+      preset: mapQualityToCompanionPreset(selectQuality.value),
+      filename: displayTitle,
+      subfolder: subfolder || 'OpenVDH_YouTube',
+      destination,
+      title: displayTitle
+    });
+    if (!res.ok) {
+      itemStatusMap.set(item.id, { state: 'err', label: 'Erro', detail: res.error || '' });
+      renderResults();
+      showToast(res.error || 'Erro no Companion.');
+      return false;
+    }
+    jobToItemId.set(res.jobId, item.id);
+    const finalJob = await waitForBgJobCompletion(res.jobId);
+    if (finalJob.status === 'completed') {
+      itemStatusMap.set(item.id, { state: 'done', label: finalJob.driveFileId ? 'No Drive ✓' : 'Concluído ✓' });
+      renderResults();
+      return true;
+    }
+    itemStatusMap.set(item.id, {
+      state: 'err',
+      label: finalJob.status === 'cancelled' ? 'Cancelado' : 'Erro',
+      detail: finalJob.error || ''
+    });
+    renderResults();
+    return false;
+  }
+
   itemStatusMap.set(item.id, { state: 'active', label: 'Iniciando...' });
   renderResults();
 
@@ -805,7 +1021,7 @@ async function downloadSingleBatchItem(item) {
     const res = await sendMessage({
       action: 'START_BACKGROUND_DOWNLOAD',
       item,
-      preferredQuality: selectQuality.value || 'best',
+      preferredQuality: mapQualityToWebQuality(selectQuality.value),
       subfolder,
       destination
     });
@@ -879,6 +1095,7 @@ async function runBatchDownload() {
   batchRunning = true;
   batchCancelled = false;
   activeZipJobId = null;
+  activeCompanionJobId = null;
   btnBatchDownload.disabled = true;
   btnBatchStop.classList.remove('hidden');
   batchProgressEl.classList.remove('hidden');
@@ -888,7 +1105,6 @@ async function runBatchDownload() {
   }
   renderResults();
 
-  // Mode A: Pack everything into ONE single verified .ZIP archive!
   const destination = selectDestination?.value || 'local';
   if ((destination === 'gdrive' || destination === 'both') && !gdriveConnected) {
     const st = await sendMessage({ action: 'GDRIVE_GET_STATUS' });
@@ -902,17 +1118,98 @@ async function runBatchDownload() {
     }
   }
 
+  const companionQueue = queue.filter((item) => item.source === 'companion');
+  const webQueue = queue.filter((item) => item.source !== 'companion');
+
+  // Part 1: Companion items (sequential clean folder delivery — no ZIP64)
+  if (companionQueue.length > 0) {
+    const cmpFolder = getCleanSubfolder() || 'OpenVDH_YouTube';
+    batchStatusEl.textContent = `Baixando ${companionQueue.length} item(ns) via Companion para ${cmpFolder}/...`;
+    batchCountEl.textContent = `0 / ${companionQueue.length}`;
+    batchBarEl.style.width = '2%';
+
+    const startRes = await sendMessage({
+      action: 'COMPANION_BATCH_DOWNLOAD',
+      items: companionQueue.map((it) => ({
+        id: it.id,
+        url: it.url,
+        title: it.title || it.pageTitle || 'video',
+        isLive: Boolean(it.isLive)
+      })),
+      preset: mapQualityToCompanionPreset(selectQuality.value),
+      subfolder: cmpFolder,
+      destination,
+      title: cmpFolder
+    });
+
+    if (!startRes.ok || !startRes.jobId) {
+      if (webQueue.length === 0) {
+        batchRunning = false;
+        btnBatchStop.classList.add('hidden');
+        batchStatusEl.textContent = startRes.error || 'Falha ao iniciar lote no Companion.';
+        updateSelectionUi();
+      }
+      showToast(startRes.error || 'Erro ao iniciar lote no Companion.');
+      if (webQueue.length === 0) return;
+    } else {
+      activeCompanionJobId = startRes.jobId;
+      const finalJob = await waitForBgJobCompletion(activeCompanionJobId);
+      activeCompanionJobId = null;
+
+      if (finalJob.itemStates) {
+        for (const [id, st] of Object.entries(finalJob.itemStates)) {
+          itemStatusMap.set(id, st);
+        }
+        renderResults();
+      }
+
+      if (finalJob.status === 'cancelled' || batchCancelled) {
+        batchRunning = false;
+        btnBatchStop.classList.add('hidden');
+        batchStatusEl.textContent = 'Download Companion cancelado.';
+        updateSelectionUi();
+        showToast('Download cancelado.');
+        return;
+      }
+
+      if (webQueue.length === 0) {
+        batchRunning = false;
+        btnBatchStop.classList.add('hidden');
+        if (finalJob.status === 'completed') {
+          batchBarEl.style.width = '100%';
+          batchCountEl.textContent = `${finalJob.okCount || 0} / ${companionQueue.length}`;
+          const where = destination === 'gdrive' ? 'enviados ao Google Drive' : destination === 'both' ? 'salvos no PC + Drive' : 'salvos';
+          batchStatusEl.textContent = `Concluído: ${finalJob.okCount || 0}/${companionQueue.length} ${where} em ${cmpFolder}/`;
+          showToast(`Lote Companion finalizado: ${finalJob.okCount || 0}/${companionQueue.length}.`);
+        } else {
+          batchStatusEl.textContent = finalJob.error || 'Erro no lote Companion.';
+          showToast(finalJob.error || 'Falha no lote Companion.');
+        }
+        updateSelectionUi();
+        return;
+      }
+    }
+  }
+
+  if (batchCancelled) {
+    batchRunning = false;
+    btnBatchStop.classList.add('hidden');
+    updateSelectionUi();
+    return;
+  }
+
+  // Part 2: Web items — Mode A: Pack everything into ONE single verified .ZIP archive!
   if (chkPackZip.checked) {
     const zipBase = getCleanSubfolder() || 'OpenVDH_Lote';
     const zipFilename = `${zipBase}.zip`;
-    batchStatusEl.textContent = `Baixando e verificando ${queue.length} itens para ${zipFilename}...`;
-    batchCountEl.textContent = `0 / ${queue.length}`;
+    batchStatusEl.textContent = `Baixando e verificando ${webQueue.length} itens para ${zipFilename}...`;
+    batchCountEl.textContent = `0 / ${webQueue.length}`;
     batchBarEl.style.width = '2%';
 
     const startRes = await sendMessage({
       action: 'START_BATCH_ZIP_DOWNLOAD',
-      items: queue,
-      preferredQuality: selectQuality.value || 'best',
+      items: webQueue,
+      preferredQuality: mapQualityToWebQuality(selectQuality.value),
       zipFilename,
       destination
     });
@@ -941,7 +1238,7 @@ async function runBatchDownload() {
 
     if (finalJob.status === 'completed') {
       batchBarEl.style.width = '100%';
-      batchCountEl.textContent = `${finalJob.okCount || 0} / ${queue.length} no ZIP`;
+      batchCountEl.textContent = `${finalJob.okCount || 0} / ${webQueue.length} no ZIP`;
       const where = finalJob.driveFileId
         ? (destination === 'both' ? 'salvo no PC + Google Drive' : 'enviado ao Google Drive ☁️')
         : 'salvo';
@@ -965,11 +1262,11 @@ async function runBatchDownload() {
   let cursor = 0;
 
   const updateBatchUi = () => {
-    const pct = Math.round((doneCount / queue.length) * 100);
+    const pct = Math.round((doneCount / webQueue.length) * 100);
     batchStatusEl.textContent = batchCancelled
       ? 'Fila interrompida.'
       : `Baixando lote... (${okCount} concluídos)`;
-    batchCountEl.textContent = `${doneCount} / ${queue.length}`;
+    batchCountEl.textContent = `${doneCount} / ${webQueue.length}`;
     batchBarEl.style.width = `${pct}%`;
   };
   updateBatchUi();
@@ -977,8 +1274,8 @@ async function runBatchDownload() {
   const worker = async () => {
     while (!batchCancelled) {
       const idx = cursor++;
-      if (idx >= queue.length) break;
-      const item = queue[idx];
+      if (idx >= webQueue.length) break;
+      const item = webQueue[idx];
       const ok = await downloadSingleBatchItem(item);
       if (ok) okCount++;
       doneCount++;
@@ -989,15 +1286,15 @@ async function runBatchDownload() {
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(2, queue.length) }, () => worker()));
+  await Promise.all(Array.from({ length: Math.min(2, webQueue.length) }, () => worker()));
 
   batchRunning = false;
   btnBatchStop.classList.add('hidden');
   batchStatusEl.textContent = batchCancelled
     ? `Fila parada (${okCount} baixados).`
-    : `Lote finalizado! ${okCount} de ${queue.length} itens baixados.`;
+    : `Lote finalizado! ${okCount} de ${webQueue.length} itens baixados.`;
   updateSelectionUi();
-  showToast(`Lote finalizado: ${okCount}/${queue.length} downloads.`);
+  showToast(`Lote finalizado: ${okCount}/${webQueue.length} downloads.`);
 }
 
 // ---------- Live Progress Sync ----------
@@ -1007,6 +1304,29 @@ if (chrome?.storage?.onChanged) {
     if (area !== 'session' || !changes.bg_downloads?.newValue) return;
     let dirty = false;
     for (const job of changes.bg_downloads.newValue) {
+      // Live sync for active Companion sequential batch job
+      if (activeCompanionJobId && job.jobId === activeCompanionJobId) {
+        if (job.itemStates) {
+          for (const [id, st] of Object.entries(job.itemStates)) {
+            itemStatusMap.set(id, st);
+          }
+          dirty = true;
+        }
+        batchCountEl.textContent = `${job.completed || 0} / ${job.total || 0} (${job.okCount || 0} ok)`;
+        batchBarEl.style.width = `${job.percent || 0}%`;
+        const speedPart = job.speedBps > 0 ? ` · ${formatBytes(job.speedBps)}/s` : '';
+        const etaLabel = Number.isFinite(job.etaSeconds) && job.etaSeconds > 0 ? formatDuration(job.etaSeconds) : '';
+        const etaPart = etaLabel ? ` · ETA ${etaLabel}` : '';
+        if (job.status === 'uploading' || job.phase === 'uploading') {
+          batchStatusEl.textContent = `Enviando ao Google Drive (${job.percent || 0}%${speedPart})...`;
+        } else if (job.status === 'muxing' || job.phase === 'muxing') {
+          batchStatusEl.textContent = `Mesclando via FFmpeg (${job.completed || 0}/${job.total || 0})...`;
+        } else {
+          batchStatusEl.textContent = `Baixando lote via Companion (${job.completed || 0}/${job.total || 0}${speedPart}${etaPart})...`;
+        }
+        continue;
+      }
+
       // Live sync for active 1-ZIP batch job
       if (activeZipJobId && job.jobId === activeZipJobId) {
         if (job.itemStates) {
@@ -1123,6 +1443,9 @@ selectDestination?.addEventListener('change', updateSelectionUi);
 btnBatchDownload.addEventListener('click', runBatchDownload);
 btnBatchStop.addEventListener('click', () => {
   batchCancelled = true;
+  if (activeCompanionJobId) {
+    sendMessage({ action: 'CONTROL_BG_DOWNLOAD', jobId: activeCompanionJobId, command: 'cancel' });
+  }
   if (activeZipJobId) {
     sendMessage({ action: 'CONTROL_BG_DOWNLOAD', jobId: activeZipJobId, command: 'cancel' });
   }
@@ -1149,6 +1472,19 @@ btnCopyYtdlp.addEventListener('click', async () => {
   showToast(`${chosen.length} comandos yt-dlp copiados!`);
 });
 
-// Check SW freshness & Google Drive status on open
+// Check SW freshness & Google Drive status on open, and auto-scan ?companionUrl=...
 checkServiceWorkerFreshness();
 syncDestinationFromSw();
+(() => {
+  const rawParam = new URLSearchParams(location.search).get('companionUrl');
+  if (!rawParam) return;
+  try {
+    const parsed = new URL(rawParam);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+    inputUrls.value = parsed.toString();
+    selectScanMode.value = 'companion';
+    runMultiPageScan();
+  } catch {
+    // ignore malformed URL param
+  }
+})();

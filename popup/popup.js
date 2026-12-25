@@ -4,8 +4,10 @@ import {
   formatBytes,
   formatDuration,
   buildCliCommands,
-  quoteArg
+  quoteArg,
+  getHostname
 } from '../shared/media-utils.js';
+import { parseYouTubeUrl, isYouTubeUrl } from '../shared/youtube-utils.js';
 import { parseM3U8 } from '../shared/hls-parser.js';
 import { parseMPD } from '../shared/dash-parser.js';
 import { DEFAULT_SETTINGS } from '../shared/settings.js';
@@ -23,6 +25,7 @@ const ICON_DL = '<svg class="ui-icon" viewBox="0 0 24 24" width="13" height="13"
 const ICON_WAKE = '<svg class="ui-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
 
 const mediaListEl = document.getElementById('media-list');
+const companionPanelEl = document.getElementById('companion-panel');
 const galleryPanelEl = document.getElementById('gallery-panel');
 const galleryGridEl = document.getElementById('gallery-grid');
 const chkGalleryAll = document.getElementById('chk-gallery-all');
@@ -38,6 +41,9 @@ const emptyStateEl = document.getElementById('empty-state');
 const emptyTitleEl = document.getElementById('empty-title');
 const emptyDescEl = document.getElementById('empty-desc');
 const btnEmptySwitchAll = document.getElementById('btn-empty-switch-all');
+const btnEmptyCompanion = document.getElementById('btn-empty-companion');
+const footerCompanionSep = document.getElementById('footer-companion-sep');
+const btnCompanionProbe = document.getElementById('btn-companion-probe');
 const contextBannerEl = document.getElementById('context-banner');
 const swStaleBanner = document.getElementById('sw-stale-banner');
 const btnReloadExt = document.getElementById('btn-reload-ext');
@@ -144,7 +150,18 @@ let gdriveStatus = {
   folderUrl: '',
   destination: 'local'
 };
-let companionInfo = { installed: false };
+function detectClientOs() {
+  const raw = String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '').toLowerCase();
+  if (raw.includes('mac') || raw.includes('darwin')) return 'macos';
+  if (raw.includes('linux')) return 'linux';
+  return 'windows';
+}
+
+let companionChecked = false;
+let companionInfo = { installed: false, ytdlp: { installed: false }, ffmpeg: { installed: false } };
+let companionOs = detectClientOs();
+let companionProbeState = { url: '', probeUrl: '', kind: '', loading: false, error: '', data: null };
+let companionProbeSeq = 0;
 let forceShowMsePanel = false;
 let selectedImageUrls = new Set();
 const inspectedVariantsCache = new Map();
@@ -182,14 +199,64 @@ function sendMessage(payload) {
   });
 }
 
-function isYouTubeUrl(url) {
-  if (!url) return false;
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be';
-  } catch {
-    return false;
-  }
+function isCompanionReady() {
+  return Boolean(companionInfo?.installed && companionInfo?.ytdlp?.installed);
+}
+
+function hasCompanionFfmpeg() {
+  return Boolean(companionInfo?.ffmpeg?.installed);
+}
+
+function getActiveTabUrl() {
+  return activeTab?.url || tabState.tabUrl || '';
+}
+
+function isCompanionFilterAllowed() {
+  return viewScope === 'current' && currentFilter !== 'gallery' && currentFilter !== 'subtitle' && currentFilter !== 'stream';
+}
+
+function isCompanionSubtitleActiveForTab() {
+  const tabUrl = getActiveTabUrl();
+  return (
+    viewScope !== 'all' &&
+    Boolean(tabUrl) &&
+    companionProbeState.url === tabUrl &&
+    companionProbeState.kind !== 'playlist' &&
+    Array.isArray(companionProbeState.data?.subtitles) &&
+    companionProbeState.data.subtitles.length > 0
+  );
+}
+
+function shouldShowCompanionPanel() {
+  if (!isCompanionFilterAllowed()) return false;
+  const tabUrl = getActiveTabUrl();
+  if (isYouTubeUrl(tabUrl)) return true;
+  return (
+    Boolean(tabUrl) &&
+    companionProbeState.url === tabUrl &&
+    (companionProbeState.loading || Boolean(companionProbeState.data) || Boolean(companionProbeState.error))
+  );
+}
+
+async function ensureDriveReadyForCompanion(dest) {
+  if (dest !== 'gdrive' && dest !== 'both') return true;
+  if (gdriveStatus.connected) return true;
+  await refreshGdriveStatus();
+  if (gdriveStatus.connected) return true;
+  showToast('Conecte sua conta Google Drive antes de enviar para a nuvem.');
+  return false;
+}
+
+async function openCompanionPlaylistInBatch(playlistUrl) {
+  if (!playlistUrl) return;
+  const url = chrome.runtime.getURL(`batch/batch.html?companionUrl=${encodeURIComponent(playlistUrl)}`);
+  await chrome.tabs.create({ url });
+  window.close();
+}
+
+function resetCompanionProbeState() {
+  companionProbeSeq++;
+  companionProbeState = { url: '', probeUrl: '', kind: '', loading: false, error: '', data: null };
 }
 
 // ---------- Live Background Downloads Tray ----------
@@ -243,16 +310,19 @@ function renderBgDownloads() {
     btns.className = 'bg-item-btns';
 
     if (isActive) {
-      const pauseBtn = document.createElement('button');
-      pauseBtn.className = 'bg-mini-btn';
-      pauseBtn.textContent = job.status === 'paused' ? 'Retomar' : 'Pausar';
-      pauseBtn.addEventListener('click', () => {
-        sendMessage({
-          action: 'CONTROL_BG_DOWNLOAD',
-          jobId: job.jobId,
-          command: job.status === 'paused' ? 'resume' : 'pause'
+      if (job.source !== 'companion') {
+        const pauseBtn = document.createElement('button');
+        pauseBtn.className = 'bg-mini-btn';
+        pauseBtn.textContent = job.status === 'paused' ? 'Retomar' : 'Pausar';
+        pauseBtn.addEventListener('click', () => {
+          sendMessage({
+            action: 'CONTROL_BG_DOWNLOAD',
+            jobId: job.jobId,
+            command: job.status === 'paused' ? 'resume' : 'pause'
+          });
         });
-      });
+        btns.appendChild(pauseBtn);
+      }
 
       const cancelBtn = document.createElement('button');
       cancelBtn.className = 'bg-mini-btn';
@@ -261,7 +331,7 @@ function renderBgDownloads() {
       cancelBtn.addEventListener('click', () => {
         sendMessage({ action: 'CONTROL_BG_DOWNLOAD', jobId: job.jobId, command: 'cancel' });
       });
-      btns.append(pauseBtn, cancelBtn);
+      btns.appendChild(cancelBtn);
     } else {
       if (isDone && job.driveWebViewLink) {
         const driveLink = document.createElement('a');
@@ -296,7 +366,26 @@ function renderBgDownloads() {
     meta.className = 'bg-item-meta';
 
     const leftMeta = document.createElement('span');
-    if (job.status === 'analyzing') leftMeta.textContent = 'Analisando playlist...';
+    if (job.source === 'companion') {
+      if (job.status === 'analyzing') leftMeta.textContent = 'Analisando vídeo...';
+      else if (job.status === 'uploading' || job.phase === 'uploading') {
+        leftMeta.textContent = `Enviando ao Drive... ${job.percent || 0}%`;
+      } else if (job.status === 'muxing' || job.phase === 'muxing') {
+        leftMeta.textContent = 'Mesclando via FFmpeg...';
+      } else if (job.phase === 'batch_individual' && isActive) {
+        leftMeta.textContent = `Baixando lote (${job.completed || 0}/${job.total || 0})...`;
+      } else if (job.status === 'completed') {
+        const doneTag = job.driveFileId
+          ? (job.destination === 'both' ? 'PC + Drive ✓' : 'Salvo no Drive ✓')
+          : 'Concluído ✓';
+        leftMeta.textContent = job.downloadedBytes > 0
+          ? `${doneTag} (${formatBytes(job.downloadedBytes)})`
+          : doneTag;
+      } else if (job.status === 'cancelled') leftMeta.textContent = 'Cancelado';
+      else if (job.status === 'error') leftMeta.textContent = job.error || 'Erro no download';
+      else if (job.phase === 'audio') leftMeta.textContent = `Baixando áudio... ${job.percent || 0}%`;
+      else leftMeta.textContent = `Baixando vídeo... ${job.percent || 0}%`;
+    } else if (job.status === 'analyzing') leftMeta.textContent = 'Analisando playlist...';
     else if (job.status === 'paused') leftMeta.textContent = `Pausado · ${job.percent || 0}%`;
     else if (job.status === 'uploading' || job.phase === 'uploading') {
       leftMeta.textContent = `Enviando ao Drive · ${job.percent || 0}%`;
@@ -320,10 +409,15 @@ function renderBgDownloads() {
     }
 
     const rightMeta = document.createElement('span');
-    if (isActive && job.speedBps > 0) {
-      rightMeta.textContent = `${formatBytes(job.speedBps)}/s`;
-    } else if (isActive && job.downloadedBytes > 0) {
-      rightMeta.textContent = formatBytes(job.downloadedBytes);
+    if (isActive) {
+      const parts = [];
+      if (job.speedBps > 0) parts.push(`${formatBytes(job.speedBps)}/s`);
+      if (job.source === 'companion' && Number.isFinite(job.etaSeconds) && job.etaSeconds > 0) {
+        const etaLabel = formatDuration(job.etaSeconds);
+        if (etaLabel) parts.push(`ETA ${etaLabel}`);
+      }
+      if (parts.length > 0) rightMeta.textContent = parts.join(' · ');
+      else if (job.downloadedBytes > 0) rightMeta.textContent = formatBytes(job.downloadedBytes);
     }
 
     meta.append(leftMeta, rightMeta);
@@ -338,10 +432,47 @@ function itemSelectionKey(item) {
 
 function getBaseScopedItems() {
   if (viewScope !== 'all') {
-    return (tabState.items || []).map((item) => ({
-      ...item,
-      tabId: item.tabId ?? activeTab?.id ?? -1
-    }));
+    const tabUrl = getActiveTabUrl();
+    const hasCmpSubs = isCompanionSubtitleActiveForTab();
+    const isYtTab = isYouTubeUrl(tabUrl);
+    const rawItems = (tabState.items || [])
+      .filter((item) => {
+        if (!hasCmpSubs || !isYtTab || item.category !== 'subtitle') return true;
+        return !(isYouTubeUrl(item.url) || /(?:youtube\.com|googlevideo\.com|ytimg\.com)$/i.test(item.hostname || ''));
+      })
+      .map((item) => ({
+        ...item,
+        tabId: item.tabId ?? activeTab?.id ?? -1
+      }));
+
+    if (hasCmpSubs) {
+      const data = companionProbeState.data;
+      const targetUrl = data.webpageUrl || companionProbeState.probeUrl || tabUrl;
+      const seen = new Set();
+      for (const sub of data.subtitles) {
+        if (!sub?.lang) continue;
+        const isAuto = Boolean(sub.isAuto);
+        const dedupeKey = `${sub.lang.toLowerCase()}:${isAuto ? '1' : '0'}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        rawItems.push({
+          id: `cmp_sub_${sub.lang}_${isAuto ? 'auto' : 'man'}`,
+          source: 'companion_subtitle',
+          category: 'subtitle',
+          type: 'subtitle',
+          format: 'SRT',
+          ext: 'srt',
+          subtitleLang: sub.lang,
+          subtitleLabel: sub.label || sub.lang,
+          isAuto,
+          url: targetUrl,
+          pageTitle: data.title || tabState.pageTitle || activeTab?.title || '',
+          hostname: getHostname(targetUrl),
+          tabId: activeTab?.id ?? -1
+        });
+      }
+    }
+    return rawItems;
   }
   const out = [];
   for (const tab of allTabsSnapshot.tabs || []) {
@@ -547,7 +678,7 @@ function rebuildFilterControls() {
 }
 
 function updateScopeUi() {
-  const curCount = (tabState.items || []).length;
+  const curCount = viewScope !== 'all' ? getBaseScopedItems().length : (tabState.items || []).length;
   const allCount = allTabsSnapshot.totalItems || 0;
   scopeCurrentCountEl.textContent = String(curCount);
   scopeAllCountEl.textContent = String(allCount);
@@ -600,52 +731,477 @@ function updateCounts() {
 }
 
 function renderContextBanner() {
-  if (viewScope === 'all') {
-    contextBannerEl.className = 'banner hidden';
-    contextBannerEl.innerHTML = '';
-    return;
-  }
-  const tabUrl = activeTab?.url || tabState.tabUrl || '';
   contextBannerEl.className = 'banner hidden';
   contextBannerEl.innerHTML = '';
+}
 
-  if (isYouTubeUrl(tabUrl)) {
-    contextBannerEl.className = 'banner warn';
-    const text = document.createElement('span');
-    text.textContent = companionInfo.installed
-      ? 'YouTube detectado. Companion App conectado (yt-dlp):'
-      : 'YouTube usa streams protegidos por política da Chrome Web Store:';
+function getCompanionDestUi() {
+  const dest = settings.downloadDestination || gdriveStatus.destination || 'local';
+  const isCloud = dest === 'gdrive' || dest === 'both';
+  const label = dest === 'both' ? 'PC + Drive' : dest === 'gdrive' ? 'Drive' : 'Baixar';
+  return { dest, isCloud, label };
+}
+
+function buildPresetBadgeClass(preset) {
+  if (preset.kind === 'audio') return 'cmp-preset-badge audio';
+  if ((preset.height || 0) >= 1440) return 'cmp-preset-badge uhd';
+  if ((preset.height || 0) >= 720) return 'cmp-preset-badge hd';
+  return 'cmp-preset-badge';
+}
+
+function renderCompanionSetupCard(tabUrl) {
+  const hostOk = Boolean(companionInfo?.installed);
+  const ytdlpOk = Boolean(companionInfo?.ytdlp?.installed);
+  const ffmpegOk = hasCompanionFfmpeg();
+  const extId = chrome?.runtime?.id || '<SEU_EXTENSION_ID>';
+  const prereqCmds = {
+    windows: 'winget install yt-dlp.yt-dlp Gyan.FFmpeg',
+    macos: 'brew install yt-dlp ffmpeg',
+    linux: 'sudo apt install -y ffmpeg && python3 -m pip install -U yt-dlp'
+  };
+  const setupCmd = `node companion/setup.mjs install ${extId}`;
+
+  const head = document.createElement('div');
+  head.className = 'cmp-header';
+  const titleRow = document.createElement('div');
+  titleRow.className = 'cmp-title-row';
+  const badge = document.createElement('span');
+  badge.className = 'format-badge badge-yt';
+  badge.textContent = 'YT';
+  const title = document.createElement('span');
+  title.textContent = 'Companion (yt-dlp)';
+  titleRow.append(badge, title);
+  const tag = document.createElement('span');
+  tag.className = 'status-tag';
+  tag.textContent = !companionChecked
+    ? 'Verificando...'
+    : hostOk && !ytdlpOk
+      ? 'yt-dlp ausente'
+      : 'Configuração guiada';
+  head.append(titleRow, tag);
+  companionPanelEl.appendChild(head);
+
+  if (!companionChecked) {
+    const loading = document.createElement('div');
+    loading.className = 'cmp-loading';
+    loading.innerHTML = '<span class="cmp-spinner"></span><span>Verificando conexão com o Companion...</span>';
+    companionPanelEl.appendChild(loading);
+    return;
+  }
+
+  const dots = document.createElement('div');
+  dots.className = 'cmp-dots';
+  const mkDot = (label, state) => {
+    const chip = document.createElement('span');
+    chip.className = 'cmp-dot-chip';
+    const d = document.createElement('span');
+    d.className = `cmp-dot ${state}`;
+    chip.append(d, document.createTextNode(label));
+    return chip;
+  };
+  dots.append(
+    mkDot(`Host${hostOk ? ' ok' : ''}`, hostOk ? 'ok' : 'off'),
+    mkDot(`yt-dlp${ytdlpOk ? ' ok' : ''}`, ytdlpOk ? 'ok' : 'off'),
+    mkDot(`ffmpeg${ffmpegOk ? ' ok' : ' (opcional)'}`, ffmpegOk ? 'ok' : 'warn')
+  );
+  companionPanelEl.appendChild(dots);
+
+  const osRow = document.createElement('div');
+  osRow.className = 'cmp-setup-os';
+  const cap = document.createElement('span');
+  cap.className = 'field-caption';
+  cap.textContent = 'Instale os utilitários e registre o host:';
+  const seg = document.createElement('div');
+  seg.className = 'segmented';
+  for (const [osKey, osLabel] of [['windows', 'Windows'], ['macos', 'macOS'], ['linux', 'Linux']]) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = companionOs === osKey ? 'seg-btn active' : 'seg-btn';
+    btn.textContent = osLabel;
+    btn.addEventListener('click', () => {
+      companionOs = osKey;
+      renderCompanionPanel();
+    });
+    seg.appendChild(btn);
+  }
+  osRow.append(cap, seg);
+  companionPanelEl.appendChild(osRow);
+
+  const makeCmdBlock = (label, command) => {
+    const grp = document.createElement('div');
+    grp.className = 'cmp-cmd-group';
+    const lbl = document.createElement('span');
+    lbl.className = 'field-caption';
+    lbl.textContent = label;
+    const box = document.createElement('div');
+    box.className = 'cmp-cmd-box';
+    const code = document.createElement('code');
+    code.className = 'cmp-cmd-code';
+    code.textContent = command;
+    code.title = command;
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn-secondary btn-sm';
+    copyBtn.textContent = 'Copiar';
+    copyBtn.addEventListener('click', () => copyText(command, 'Comando'));
+    box.append(code, copyBtn);
+    grp.append(lbl, box);
+    return grp;
+  };
+
+  companionPanelEl.append(
+    makeCmdBlock('1. Instalar yt-dlp + FFmpeg', prereqCmds[companionOs] || prereqCmds.windows),
+    makeCmdBlock('2. Registrar Companion nesta extensão', setupCmd)
+  );
+
+  const actions = document.createElement('div');
+  actions.className = 'cmp-actions';
+  const testBtn = document.createElement('button');
+  testBtn.type = 'button';
+  testBtn.className = 'btn-primary btn-sm';
+  testBtn.textContent = 'Testar conexão';
+  testBtn.addEventListener('click', async () => {
+    testBtn.disabled = true;
+    testBtn.textContent = 'Testando...';
+    await checkCompanion(true);
+    if (isCompanionReady()) {
+      await maybeAutoProbeCurrentTab({ forceRefresh: true });
+    }
+    testBtn.disabled = false;
+  });
+  const ytdlpBtn = document.createElement('button');
+  ytdlpBtn.type = 'button';
+  ytdlpBtn.className = 'btn-secondary btn-sm';
+  ytdlpBtn.textContent = 'Copiar yt-dlp';
+  ytdlpBtn.addEventListener('click', () => copyText(`yt-dlp ${quoteArg(tabUrl)}`, 'Comando yt-dlp'));
+  actions.append(testBtn, ytdlpBtn);
+  companionPanelEl.appendChild(actions);
+}
+
+function renderCompanionPanel() {
+  const tabUrl = getActiveTabUrl();
+  const isYt = isYouTubeUrl(tabUrl);
+  const canProbeNonYt =
+    !isYt &&
+    /^https?:\/\//i.test(tabUrl) &&
+    viewScope === 'current' &&
+    isCompanionReady();
+
+  btnCompanionProbe?.classList.toggle('hidden', !canProbeNonYt);
+  footerCompanionSep?.classList.toggle('hidden', !canProbeNonYt);
+
+  if (!shouldShowCompanionPanel()) {
+    companionPanelEl.classList.add('hidden');
+    companionPanelEl.innerHTML = '';
+    return false;
+  }
+
+  companionPanelEl.classList.remove('hidden');
+  companionPanelEl.innerHTML = '';
+
+  const parsedYt = parseYouTubeUrl(tabUrl);
+
+  if (!isCompanionReady()) {
+    renderCompanionSetupCard(tabUrl);
+    return true;
+  }
+
+  if (parsedYt.isYouTube && parsedYt.kind === 'other') {
+    const notice = document.createElement('div');
+    notice.className = 'cmp-notice';
+    notice.textContent = 'Abra um vídeo, Short ou playlist do YouTube para escolher a qualidade.';
+    companionPanelEl.appendChild(notice);
+    return true;
+  }
+
+  if (parsedYt.isYouTube && parsedYt.kind === 'playlist' && parsedYt.isPrivateList) {
+    const notice = document.createElement('div');
+    notice.className = 'cmp-notice warn';
+    notice.textContent = 'Listas privadas (Assistir mais tarde / Vídeos marcados com Gostei) exigem login e não são extraídas sem cookies.';
+    companionPanelEl.appendChild(notice);
+    return true;
+  }
+
+  if (parsedYt.isYouTube && parsedYt.kind === 'playlist' && parsedYt.isMix) {
+    const notice = document.createElement('div');
+    notice.className = 'cmp-notice warn';
+    notice.textContent = 'Mixes dinâmicos (RD...) são playlists infinitas e não podem ser analisados como playlist fixa.';
+    companionPanelEl.appendChild(notice);
+    return true;
+  }
+
+  const probeMatches = companionProbeState.url === tabUrl;
+  if (!probeMatches || companionProbeState.loading) {
+    const loading = document.createElement('div');
+    loading.className = 'cmp-loading';
+    loading.innerHTML = `<span class="cmp-spinner"></span><span>${parsedYt.kind === 'playlist' ? 'Analisando playlist...' : 'Buscando qualidades disponíveis...'}</span>`;
+    companionPanelEl.appendChild(loading);
+    return true;
+  }
+
+  if (companionProbeState.error) {
+    const errBox = document.createElement('div');
+    errBox.className = 'cmp-notice warn';
+    errBox.textContent = companionProbeState.error;
     const actions = document.createElement('div');
-    actions.className = 'banner-actions';
-
-    if (companionInfo.installed) {
-      const sendBtn = document.createElement('button');
-      sendBtn.className = 'banner-btn';
-      sendBtn.textContent = 'Baixar via Companion';
-      sendBtn.addEventListener('click', async () => {
-        sendBtn.disabled = true;
-        const res = await sendMessage({
-          action: 'COMPANION_DOWNLOAD',
-          url: tabUrl,
-          referer: tabUrl,
-          filename: activeTab?.title || 'youtube-video',
-          tool: 'yt-dlp'
-        });
-        showToast(res.ok ? 'Download enviado ao Companion!' : (res.error || 'Falha no Companion.'));
-        sendBtn.disabled = false;
+    actions.className = 'cmp-actions';
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'btn-primary btn-sm';
+    retryBtn.textContent = 'Tentar novamente';
+    retryBtn.addEventListener('click', () => {
+      probeCurrentTabWithCompanion(tabUrl, {
+        probeUrl: companionProbeState.probeUrl || tabUrl,
+        kind: companionProbeState.kind || (parsedYt.kind === 'playlist' ? 'playlist' : 'generic'),
+        forceRefresh: true
       });
-      actions.appendChild(sendBtn);
+    });
+    const ytdlpBtn = document.createElement('button');
+    ytdlpBtn.type = 'button';
+    ytdlpBtn.className = 'btn-secondary btn-sm';
+    ytdlpBtn.textContent = 'Copiar yt-dlp';
+    ytdlpBtn.addEventListener('click', () => copyText(`yt-dlp ${quoteArg(tabUrl)}`, 'Comando yt-dlp'));
+    actions.append(retryBtn, ytdlpBtn);
+    companionPanelEl.append(errBox, actions);
+    return true;
+  }
+
+  const data = companionProbeState.data;
+  if (!data) return false;
+
+  const { dest, isCloud, label: dlLabel } = getCompanionDestUi();
+
+  // Public YouTube playlist state
+  if (companionProbeState.kind === 'playlist') {
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const totalCount = Number(data.totalCount) || entries.length;
+    const head = document.createElement('div');
+    head.className = 'cmp-header';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'cmp-title-row';
+    const badge = document.createElement('span');
+    badge.className = 'format-badge badge-yt';
+    badge.textContent = 'PLAYLIST';
+    const title = document.createElement('span');
+    title.textContent = data.title || 'Playlist do YouTube';
+    title.title = title.textContent;
+    titleRow.append(badge, title);
+    const countTag = document.createElement('span');
+    countTag.className = 'status-tag';
+    countTag.textContent = `${entries.length} ${entries.length === 1 ? 'vídeo' : 'vídeos'}`;
+    head.append(titleRow, countTag);
+    companionPanelEl.appendChild(head);
+
+    if (data.uploader || data.truncated) {
+      const meta = document.createElement('div');
+      meta.className = 'cmp-media-meta';
+      const parts = [];
+      if (data.uploader) parts.push(data.uploader);
+      if (data.truncated) parts.push(`Exibindo os primeiros ${entries.length} de ${totalCount} vídeos`);
+      meta.textContent = parts.join(' · ');
+      companionPanelEl.appendChild(meta);
     }
 
-    const copyBtn = document.createElement('button');
-    copyBtn.className = 'banner-btn';
-    copyBtn.textContent = 'Copiar yt-dlp';
-    copyBtn.addEventListener('click', () => {
-      copyText(`yt-dlp ${quoteArg(tabUrl)}`, 'Comando yt-dlp');
+    const actions = document.createElement('div');
+    actions.className = 'cmp-actions';
+    const batchBtn = document.createElement('button');
+    batchBtn.type = 'button';
+    batchBtn.className = 'btn-primary btn-sm';
+    batchBtn.textContent = `Abrir playlist no Lote (${entries.length} vídeos)`;
+    batchBtn.disabled = entries.length === 0;
+    batchBtn.addEventListener('click', () => openCompanionPlaylistInBatch(parsedYt.playlistUrl || tabUrl));
+
+    const dlAllBtn = document.createElement('button');
+    dlAllBtn.type = 'button';
+    dlAllBtn.className = isCloud ? 'btn-primary drive-btn btn-sm' : 'btn-secondary btn-sm';
+    dlAllBtn.textContent = isCloud ? `Baixar tudo · ${dlLabel}` : 'Baixar tudo (Melhor MP4)';
+    dlAllBtn.disabled = entries.length === 0;
+    dlAllBtn.addEventListener('click', async () => {
+      if (!(await ensureDriveReadyForCompanion(dest))) return;
+      dlAllBtn.disabled = true;
+      const res = await sendMessage({
+        action: 'COMPANION_BATCH_DOWNLOAD',
+        items: entries,
+        preset: 'best',
+        subfolder: data.title || 'YouTube_Playlist',
+        destination: dest,
+        title: data.title || 'Playlist do YouTube'
+      });
+      showToast(res.ok ? `Baixando ${entries.length} vídeos em pasta limpa!` : (res.error || 'Falha ao iniciar lote.'));
+      dlAllBtn.disabled = false;
     });
-    actions.appendChild(copyBtn);
-    contextBannerEl.append(text, actions);
+
+    actions.append(batchBtn, dlAllBtn);
+    companionPanelEl.appendChild(actions);
+
+    const note = document.createElement('div');
+    note.className = 'cmp-sub-note';
+    note.textContent = isCloud
+      ? 'Arquivos salvos em sequência na pasta OpenVDH/<Playlist>/ do Google Drive.'
+      : 'Arquivos salvos em sequência em Downloads/<Playlist>/ (sem ZIP).';
+    companionPanelEl.appendChild(note);
+    return true;
   }
+
+  // Video / Short / Non-YouTube 1,000+ site state
+  if (parsedYt.isYouTube && parsedYt.playlistId) {
+    const plBar = document.createElement('div');
+    plBar.className = 'cmp-playlist-bar';
+    const plText = document.createElement('span');
+    plText.textContent = 'Playlist detectada';
+    const plBtn = document.createElement('button');
+    plBtn.type = 'button';
+    plBtn.className = 'btn-secondary btn-sm';
+    plBtn.textContent = 'Abrir playlist no Lote';
+    plBtn.addEventListener('click', () => openCompanionPlaylistInBatch(parsedYt.playlistUrl));
+    plBar.append(plText, plBtn);
+    companionPanelEl.appendChild(plBar);
+  } else if (parsedYt.isYouTube && parsedYt.isPrivateList) {
+    const note = document.createElement('div');
+    note.className = 'cmp-sub-note';
+    note.textContent = 'Lista privada (WL/LL) ignorada — exibindo apenas o vídeo atual.';
+    companionPanelEl.appendChild(note);
+  }
+
+  const head = document.createElement('div');
+  head.className = 'cmp-media-head';
+  if (data.thumbnail) {
+    const thumb = document.createElement('img');
+    thumb.className = 'cmp-thumb';
+    thumb.src = data.thumbnail;
+    thumb.alt = '';
+    thumb.addEventListener('error', () => thumb.remove());
+    head.appendChild(thumb);
+  }
+  const info = document.createElement('div');
+  info.className = 'cmp-media-info';
+  const badges = document.createElement('div');
+  badges.className = 'cmp-media-badges';
+  const srcBadge = document.createElement('span');
+  srcBadge.className = parsedYt.isYouTube ? 'format-badge badge-yt' : 'format-badge badge-companion';
+  srcBadge.textContent = parsedYt.isYouTube ? 'YouTube · Companion' : (data.extractor || 'Companion');
+  badges.appendChild(srcBadge);
+  if (data.isLive) {
+    const liveBadge = document.createElement('span');
+    liveBadge.className = 'cmp-live-badge';
+    liveBadge.textContent = 'AO VIVO';
+    badges.appendChild(liveBadge);
+  }
+
+  const title = document.createElement('div');
+  title.className = 'cmp-media-title';
+  title.textContent = data.title || activeTab?.title || 'Vídeo';
+  title.title = title.textContent;
+
+  const meta = document.createElement('div');
+  meta.className = 'cmp-media-meta';
+  const metaParts = [];
+  if (data.uploader) metaParts.push(data.uploader);
+  if (data.duration) metaParts.push(formatDuration(data.duration));
+  metaParts.forEach((part, idx) => {
+    const span = document.createElement('span');
+    if (idx > 0) span.className = 'meta-dot';
+    span.textContent = part;
+    meta.appendChild(span);
+  });
+
+  info.append(badges, title);
+  if (metaParts.length > 0) info.appendChild(meta);
+  head.appendChild(info);
+  companionPanelEl.appendChild(head);
+
+  if (data.isLive) {
+    const liveNotice = document.createElement('div');
+    liveNotice.className = 'cmp-notice live';
+    liveNotice.textContent = 'Transmissão ao vivo em andamento — aguarde o VOD finalizar ou use a Captura MSE';
+    companionPanelEl.appendChild(liveNotice);
+  }
+
+  const presets = Array.isArray(data.presets) ? data.presets : [];
+  if (presets.length === 0 && !data.isLive) {
+    const emptyNote = document.createElement('div');
+    emptyNote.className = 'cmp-notice';
+    emptyNote.textContent = 'Nenhum formato disponível para este link.';
+    companionPanelEl.appendChild(emptyNote);
+    return true;
+  }
+
+  const list = document.createElement('div');
+  list.className = 'cmp-presets';
+  const ffmpegOk = hasCompanionFfmpeg();
+  const targetUrl = data.webpageUrl || companionProbeState.probeUrl || tabUrl;
+
+  for (const preset of presets) {
+    const needsFfmpeg = Boolean(preset.requiresFfmpeg && !ffmpegOk);
+    const unavailable = preset.available === false;
+    const isDisabled = Boolean(data.isLive) || needsFfmpeg || unavailable;
+
+    const row = document.createElement('div');
+    row.className = isDisabled ? 'cmp-preset-row disabled' : 'cmp-preset-row';
+
+    const left = document.createElement('div');
+    left.className = 'cmp-preset-left';
+    const pBadge = document.createElement('span');
+    pBadge.className = buildPresetBadgeClass(preset);
+    pBadge.textContent = preset.badge || String(preset.ext || 'MP4').toUpperCase();
+
+    const textWrap = document.createElement('div');
+    textWrap.className = 'cmp-preset-text';
+    const lbl = document.createElement('span');
+    lbl.className = 'cmp-preset-label';
+    lbl.textContent = preset.label || preset.id;
+    const pMeta = document.createElement('span');
+    pMeta.className = 'cmp-preset-meta';
+    const pParts = [];
+    if (preset.ext) pParts.push(String(preset.ext).toUpperCase());
+    if (preset.sizeBytes > 0) pParts.push(`~${formatBytes(preset.sizeBytes)}`);
+    if (needsFfmpeg) pParts.push('Requer FFmpeg');
+    pMeta.textContent = pParts.join(' · ');
+    textWrap.append(lbl, pMeta);
+    left.append(pBadge, textWrap);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = isCloud ? 'btn-primary drive-btn cmp-preset-btn' : 'btn-primary cmp-preset-btn';
+    btn.innerHTML = `${isCloud ? ICON_CLOUD : ICON_DL}<span>${dlLabel}</span>`;
+    btn.disabled = isDisabled;
+    if (data.isLive) btn.title = 'Indisponível durante transmissão ao vivo.';
+    else if (needsFfmpeg) btn.title = 'Instale o FFmpeg para mesclar vídeo + áudio ou converter para MP3.';
+
+    btn.addEventListener('click', async () => {
+      if (!(await ensureDriveReadyForCompanion(dest))) return;
+      btn.disabled = true;
+      btn.textContent = '...';
+      const res = await sendMessage({
+        action: 'COMPANION_DOWNLOAD',
+        url: targetUrl,
+        preset: preset.id,
+        formatId: preset.formatId || '',
+        filename: data.title || activeTab?.title || 'video',
+        title: data.title || '',
+        destination: dest
+      });
+      showToast(res.ok ? `Download iniciado (${preset.badge || preset.id})!` : (res.error || 'Falha no Companion.'));
+      setTimeout(() => {
+        btn.disabled = isDisabled;
+        btn.innerHTML = `${isCloud ? ICON_CLOUD : ICON_DL}<span>${dlLabel}</span>`;
+      }, 900);
+    });
+
+    row.append(left, btn);
+    list.appendChild(row);
+  }
+
+  companionPanelEl.appendChild(list);
+
+  if (Array.isArray(data.subtitles) && data.subtitles.length > 0) {
+    const subNote = document.createElement('div');
+    subNote.className = 'cmp-sub-note';
+    subNote.textContent = `${data.subtitles.length} legenda(s) disponível(is) na aba Legendas.`;
+    companionPanelEl.appendChild(subNote);
+  }
+
+  return true;
 }
 
 function renderMsePanel() {
@@ -909,7 +1465,11 @@ function createMediaCard(item, { showCheckbox = false, showTabTag = false } = {}
   if (item.duration) metaParts.push(formatDuration(item.duration));
   if (item.hostname) metaParts.push(item.hostname);
   if (showTabTag && item.tabTitle) metaParts.push(`Aba: ${item.tabTitle.slice(0, 28)}`);
-  metaParts.push(item.source === 'synthetic' ? 'Blob' : item.source === 'dom' ? 'DOM' : 'Rede');
+  if (item.source === 'companion_subtitle') {
+    metaParts.push('Companion', item.isAuto ? 'Auto' : 'Manual');
+  } else {
+    metaParts.push(item.source === 'synthetic' ? 'Blob' : item.source === 'dom' ? 'DOM' : 'Rede');
+  }
 
   metaParts.forEach((part, idx) => {
     const span = document.createElement('span');
@@ -966,6 +1526,28 @@ function createMediaCard(item, { showCheckbox = false, showTabTag = false } = {}
     if (inspectedVariantsCache.has(item.id)) {
       renderInlineVariants(item, inspectedVariantsCache.get(item.id), inlineVariantsEl);
     }
+  } else if (item.source === 'companion_subtitle') {
+    const { dest, isCloud, label: dlLabel } = getCompanionDestUi();
+    primaryBtn.className = isCloud ? 'btn-primary drive-btn' : 'btn-primary';
+    primaryBtn.innerHTML = `${isCloud ? ICON_CLOUD : ICON_DL}<span>${isCloud ? `${dlLabel} .SRT` : 'Baixar .SRT'}</span>`;
+    primaryBtn.title = 'Baixar legenda convertida para SubRip (.srt) via Companion';
+    primaryBtn.addEventListener('click', async () => {
+      if (!(await ensureDriveReadyForCompanion(dest))) return;
+      primaryBtn.disabled = true;
+      const res = await sendMessage({
+        action: 'COMPANION_DOWNLOAD',
+        url: item.url,
+        preset: 'subtitle',
+        subtitleLang: item.subtitleLang,
+        subtitleAuto: Boolean(item.isAuto),
+        filename: `${item.pageTitle || 'video'}.${item.subtitleLang}`,
+        title: `Legenda (${item.subtitleLabel})`,
+        destination: dest
+      });
+      showToast(res.ok ? `Baixando legenda (${item.subtitleLabel})...` : (res.error || 'Erro ao baixar legenda.'));
+      setTimeout(() => { primaryBtn.disabled = false; }, 900);
+    });
+    actions.append(primaryBtn);
   } else if (item.category === 'subtitle') {
     primaryBtn.className = 'btn-primary';
     primaryBtn.innerHTML = `${ICON_DL}<span>Baixar .SRT</span>`;
@@ -1024,16 +1606,19 @@ function createMediaCard(item, { showCheckbox = false, showTabTag = false } = {}
   copyUrlBtn.title = 'Copiar URL';
   copyUrlBtn.addEventListener('click', () => copyText(item.url, 'URL'));
 
-  const copyCliBtn = document.createElement('button');
-  copyCliBtn.className = 'btn-secondary';
-  copyCliBtn.textContent = 'CLI';
-  copyCliBtn.title = 'Copiar comando FFmpeg (Shift+clique para yt-dlp)';
-  copyCliBtn.addEventListener('click', (e) => {
-    if (e.shiftKey) copyText(cli.ytdlp, 'Comando yt-dlp');
-    else copyText(cli.ffmpeg, 'Comando FFmpeg');
-  });
-
-  actions.append(copyUrlBtn, copyCliBtn);
+  if (item.source === 'companion_subtitle') {
+    actions.append(copyUrlBtn);
+  } else {
+    const copyCliBtn = document.createElement('button');
+    copyCliBtn.className = 'btn-secondary';
+    copyCliBtn.textContent = 'CLI';
+    copyCliBtn.title = 'Copiar comando FFmpeg (Shift+clique para yt-dlp)';
+    copyCliBtn.addEventListener('click', (e) => {
+      if (e.shiftKey) copyText(cli.ytdlp, 'Comando yt-dlp');
+      else copyText(cli.ffmpeg, 'Comando FFmpeg');
+    });
+    actions.append(copyUrlBtn, copyCliBtn);
+  }
   card.append(top, actions, inlineVariantsEl);
   return card;
 }
@@ -1126,19 +1711,25 @@ function renderGallery() {
   updateGallerySelectionUi();
 }
 
+function getBatchSelectableItems(filteredItems) {
+  return (filteredItems || []).filter((i) => i.source !== 'companion_subtitle');
+}
+
 function shouldShowBatchBar(filteredItems) {
-  if (currentFilter === 'gallery' || filteredItems.length === 0) return false;
-  return viewScope === 'all' || filteredItems.length >= 2 || hasAnyActiveFilter();
+  const selectable = getBatchSelectableItems(filteredItems);
+  if (currentFilter === 'gallery' || selectable.length === 0) return false;
+  return viewScope === 'all' || selectable.length >= 2 || hasAnyActiveFilter();
 }
 
 function updatePopupBatchBar(filteredItems) {
+  const selectable = getBatchSelectableItems(filteredItems);
   if (!shouldShowBatchBar(filteredItems)) {
     popupBatchBarEl.classList.add('hidden');
     return;
   }
 
-  // Keep selection aligned with currently visible filtered items
-  const validKeys = new Set(filteredItems.map(itemSelectionKey));
+  // Keep selection aligned with currently visible selectable filtered items
+  const validKeys = new Set(selectable.map(itemSelectionKey));
   for (const k of Array.from(selectedItemKeys)) {
     if (!validKeys.has(k)) selectedItemKeys.delete(k);
   }
@@ -1146,17 +1737,17 @@ function updatePopupBatchBar(filteredItems) {
     // When user explicitly filters (by name, format, category, host, etc.), select ALL matches!
     // When unfiltered in "Todos", prefer playable videos/streams by default.
     const explicitFilter = hasAnyActiveFilter() || currentFilter !== 'all';
-    const playable = filteredItems.filter((i) => i.category === 'stream' || i.category === 'video');
-    const defaults = explicitFilter || playable.length === 0 ? filteredItems : playable;
+    const playable = selectable.filter((i) => i.category === 'stream' || i.category === 'video');
+    const defaults = explicitFilter || playable.length === 0 ? selectable : playable;
     for (const item of defaults) {
       selectedItemKeys.add(itemSelectionKey(item));
     }
   }
 
-  const selCount = filteredItems.filter((i) => selectedItemKeys.has(itemSelectionKey(i))).length;
+  const selCount = selectable.filter((i) => selectedItemKeys.has(itemSelectionKey(i))).length;
   popupBatchBarEl.classList.remove('hidden');
-  batchSelectedLabelEl.textContent = `${selCount}/${filteredItems.length}`;
-  chkBatchSelectAll.checked = filteredItems.length > 0 && selCount === filteredItems.length;
+  batchSelectedLabelEl.textContent = `${selCount}/${selectable.length}`;
+  chkBatchSelectAll.checked = selectable.length > 0 && selCount === selectable.length;
   chkPopupZip.checked = packAsZip;
 
   const fmtPart = filterFormat !== 'all' ? ` ${filterFormat}` : '';
@@ -1353,6 +1944,7 @@ function render() {
   updateCounts();
   renderContextBanner();
   renderMsePanel();
+  const companionVisible = renderCompanionPanel();
 
   if (currentFilter === 'gallery') {
     renderGallery();
@@ -1368,8 +1960,21 @@ function render() {
 
   mediaListEl.innerHTML = '';
   if (filtered.length === 0) {
+    if (companionVisible) {
+      emptyStateEl.classList.add('hidden');
+      btnEmptySwitchAll?.classList.add('hidden');
+      btnEmptyCompanion?.classList.add('hidden');
+      return;
+    }
+    const tabUrl = getActiveTabUrl();
+    const canProbeNonYt =
+      viewScope === 'current' &&
+      /^https?:\/\//i.test(tabUrl) &&
+      !isYouTubeUrl(tabUrl) &&
+      isCompanionReady();
     const otherTabsCount = viewScope === 'current' ? (allTabsSnapshot.totalItems || 0) : 0;
     btnEmptySwitchAll?.classList.toggle('hidden', otherTabsCount === 0 || hasAnyActiveFilter());
+    btnEmptyCompanion?.classList.toggle('hidden', !canProbeNonYt || hasAnyActiveFilter());
     if (btnEmptySwitchAll && otherTabsCount > 0) {
       btnEmptySwitchAll.textContent = `Ver ${otherTabsCount} mídias nas outras abas`;
     }
@@ -1388,12 +1993,16 @@ function render() {
   } else {
     emptyStateEl.classList.add('hidden');
     btnEmptySwitchAll?.classList.add('hidden');
+    btnEmptyCompanion?.classList.add('hidden');
     if (viewScope === 'all' && filterSort === 'default') {
       renderAllTabsGrouped(filtered, showCheckbox);
     } else {
       const showTabTag = viewScope === 'all';
       for (const item of filtered) {
-        mediaListEl.appendChild(createMediaCard(item, { showCheckbox, showTabTag }));
+        mediaListEl.appendChild(createMediaCard(item, {
+          showCheckbox: showCheckbox && item.source !== 'companion_subtitle',
+          showTabTag
+        }));
       }
     }
   }
@@ -1483,19 +2092,88 @@ async function persistSettingsFromUi() {
   }
 }
 
+async function probeCurrentTabWithCompanion(tabUrl, { probeUrl = tabUrl, kind = 'generic', forceRefresh = false } = {}) {
+  if (!tabUrl || !isCompanionReady()) return;
+  const seq = ++companionProbeSeq;
+  companionProbeState = { url: tabUrl, probeUrl, kind, loading: true, error: '', data: null };
+  render();
+
+  const res =
+    kind === 'playlist'
+      ? await sendMessage({ action: 'COMPANION_PROBE_PLAYLIST', url: probeUrl, forceRefresh })
+      : await sendMessage({ action: 'COMPANION_PROBE', url: probeUrl, forceRefresh });
+
+  if (seq !== companionProbeSeq) return;
+  if (res?.ok && res.data) {
+    companionProbeState = { url: tabUrl, probeUrl, kind, loading: false, error: '', data: res.data };
+  } else {
+    companionProbeState = {
+      url: tabUrl,
+      probeUrl,
+      kind,
+      loading: false,
+      error: res?.error || 'Falha ao analisar URL no Companion.',
+      data: null
+    };
+  }
+  render();
+}
+
+async function maybeAutoProbeCurrentTab({ forceRefresh = false } = {}) {
+  if (viewScope !== 'current' || !isCompanionReady()) return;
+  const tabUrl = getActiveTabUrl();
+  const parsed = parseYouTubeUrl(tabUrl);
+  if (!parsed.isYouTube) return;
+  if (parsed.kind === 'other') return;
+  if (parsed.kind === 'playlist' && (parsed.isPrivateList || parsed.isMix)) return;
+  const probeUrl = parsed.kind === 'playlist' ? parsed.playlistUrl : (parsed.canonicalUrl || tabUrl);
+  const kind = parsed.kind === 'playlist' ? 'playlist' : 'video';
+  if (
+    !forceRefresh &&
+    companionProbeState.url === tabUrl &&
+    companionProbeState.probeUrl === probeUrl &&
+    (companionProbeState.loading || companionProbeState.data)
+  ) {
+    return;
+  }
+  await probeCurrentTabWithCompanion(tabUrl, { probeUrl, kind, forceRefresh });
+}
+
 async function checkCompanion(showNotice = false) {
   companionStatusEl.textContent = 'Companion App: verificando...';
   const res = await sendMessage({ action: 'COMPANION_PING' });
-  companionInfo = res;
-  if (res.installed) {
-    const tools = [res.ytdlp ? 'yt-dlp' : '', res.ffmpeg ? 'ffmpeg' : ''].filter(Boolean).join(' + ');
-    companionStatusEl.textContent = `Companion App: conectado (${tools || 'ativo'})`;
-    if (showNotice) showToast('Companion App conectado!');
+  companionChecked = true;
+  companionInfo = {
+    ...(res || {}),
+    installed: Boolean(res?.installed),
+    ytdlp: { ...(res?.ytdlp || {}), installed: Boolean(res?.ytdlp?.installed) },
+    ffmpeg: { ...(res?.ffmpeg || {}), installed: Boolean(res?.ffmpeg?.installed) }
+  };
+
+  if (companionInfo.installed) {
+    const parts = [];
+    if (companionInfo.ytdlp.installed) {
+      parts.push(`yt-dlp${companionInfo.ytdlp.version ? ` ${companionInfo.ytdlp.version}` : ''}`);
+    } else {
+      parts.push('yt-dlp ausente');
+    }
+    if (companionInfo.ffmpeg.installed) {
+      parts.push(`ffmpeg${companionInfo.ffmpeg.version ? ` ${companionInfo.ffmpeg.version}` : ''}`);
+    }
+    const verLabel = companionInfo.version ? ` v${companionInfo.version}` : '';
+    companionStatusEl.textContent = `Companion${verLabel}: ${parts.join(' · ')}`;
+    if (showNotice) {
+      showToast(companionInfo.ytdlp.installed ? 'Companion App conectado!' : 'Host conectado, mas yt-dlp não foi encontrado.');
+    }
+    if (isCompanionReady() && viewScope === 'current') {
+      await maybeAutoProbeCurrentTab();
+      return;
+    }
   } else {
     companionStatusEl.textContent = 'Companion App: opcional (não instalado)';
-    if (showNotice) showToast('Companion App não encontrado. Veja companion/README.');
+    if (showNotice) showToast('Companion App não encontrado. Siga o cartão de configuração.');
   }
-  renderContextBanner();
+  render();
 }
 
 async function loadAllTabsMedia({ deepScan = false, wakePlayers = false } = {}) {
@@ -1550,7 +2228,8 @@ async function checkSwFreshness() {
     Array.isArray(res.capabilities) &&
     res.capabilities.includes('GET_ALL_TABS_MEDIA') &&
     res.capabilities.includes('SCAN_ALL_OPEN_TABS') &&
-    res.capabilities.includes('GOOGLE_DRIVE');
+    res.capabilities.includes('GOOGLE_DRIVE') &&
+    res.capabilities.includes('COMPANION_V31');
   swStaleBanner.classList.toggle('hidden', fresh);
 }
 
@@ -1615,6 +2294,8 @@ scopeBarEl.addEventListener('click', async (e) => {
   render();
   if (viewScope === 'all') {
     await loadAllTabsMedia({ deepScan: true, wakePlayers: false });
+  } else {
+    await maybeAutoProbeCurrentTab();
   }
 });
 
@@ -1691,10 +2372,32 @@ btnEmptySwitchAll?.addEventListener('click', () => {
   scopeBarEl.querySelector('.scope-btn[data-scope="all"]')?.click();
 });
 
+const triggerOnDemandCompanionProbe = async () => {
+  const tabUrl = getActiveTabUrl();
+  if (!/^https?:\/\//i.test(tabUrl)) return;
+  if (!isCompanionReady()) {
+    await checkCompanion(true);
+    if (!isCompanionReady()) return;
+  }
+  if (!isCompanionFilterAllowed()) {
+    currentFilter = 'all';
+    for (const pill of filtersEl.querySelectorAll('.filter-pill')) {
+      pill.classList.toggle('active', pill.dataset.filter === 'all');
+    }
+  }
+  const parsed = parseYouTubeUrl(tabUrl);
+  const kind = parsed.isYouTube && parsed.kind === 'playlist' ? 'playlist' : (parsed.isYouTube ? 'video' : 'generic');
+  const probeUrl = parsed.isYouTube && parsed.kind === 'playlist' ? parsed.playlistUrl : (parsed.canonicalUrl || tabUrl);
+  await probeCurrentTabWithCompanion(tabUrl, { probeUrl, kind, forceRefresh: false });
+};
+
+btnCompanionProbe?.addEventListener('click', triggerOnDemandCompanionProbe);
+btnEmptyCompanion?.addEventListener('click', triggerOnDemandCompanionProbe);
+
 chkBatchSelectAll.addEventListener('change', () => {
   userTouchedSelection = true;
-  const filtered = getFilteredMediaItems();
-  for (const item of filtered) {
+  const selectable = getBatchSelectableItems(getFilteredMediaItems());
+  for (const item of selectable) {
     const k = itemSelectionKey(item);
     if (chkBatchSelectAll.checked) selectedItemKeys.add(k);
     else selectedItemKeys.delete(k);
@@ -1708,8 +2411,8 @@ chkPopupZip.addEventListener('change', () => {
 });
 
 btnPopupBatchDownload.addEventListener('click', async () => {
-  const filtered = getFilteredMediaItems();
-  const chosen = filtered.filter((i) => selectedItemKeys.has(itemSelectionKey(i)));
+  const selectable = getBatchSelectableItems(getFilteredMediaItems());
+  const chosen = selectable.filter((i) => selectedItemKeys.has(itemSelectionKey(i)));
   btnPopupBatchDownload.disabled = true;
   if (packAsZip) {
     await startMultiTabZipDownload(chosen);
@@ -1747,6 +2450,16 @@ btnScan.addEventListener('click', async () => {
   } else {
     await loadTabMedia(true);
     await loadAllTabsMedia({ deepScan: false });
+    const tabUrl = getActiveTabUrl();
+    if (isYouTubeUrl(tabUrl)) {
+      if (isCompanionReady()) {
+        await maybeAutoProbeCurrentTab({ forceRefresh: true });
+      } else {
+        await checkCompanion(false);
+      }
+    } else if (companionProbeState.url === tabUrl && isCompanionReady()) {
+      await probeCurrentTabWithCompanion(tabUrl, { probeUrl: tabUrl, kind: 'generic', forceRefresh: true });
+    }
     showToast('Página reescaneada!');
   }
 });
@@ -1919,6 +2632,7 @@ btnClear.addEventListener('click', async () => {
     selectedItemKeys.clear();
     selectedImageUrls.clear();
     inspectedVariantsCache.clear();
+    resetCompanionProbeState();
     render();
     showToast('Listas de todas as abas limpas.');
     return;
@@ -1930,6 +2644,7 @@ btnClear.addEventListener('click', async () => {
   tabState.images = [];
   selectedImageUrls.clear();
   inspectedVariantsCache.clear();
+  resetCompanionProbeState();
   await loadAllTabsMedia({ deepScan: false });
   showToast('Lista limpa.');
 });
@@ -2007,7 +2722,8 @@ btnGalleryDownload.addEventListener('click', async () => {
 if (chrome?.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'session') return;
-    let shouldRender = false;
+    let tabChanged = false;
+    let bgChanged = false;
     let anyTabMediaChanged = false;
 
     for (const key of Object.keys(changes)) {
@@ -2020,14 +2736,15 @@ if (chrome?.storage?.onChanged) {
       const key = `tab_media_${activeTab.id}`;
       if (changes[key]?.newValue) {
         tabState = changes[key].newValue;
-        shouldRender = true;
+        tabChanged = true;
       }
     }
     if (changes.bg_downloads?.newValue) {
       bgDownloads = changes.bg_downloads.newValue;
-      shouldRender = true;
+      bgChanged = true;
     }
-    if (shouldRender) render();
+    if (tabChanged) render();
+    else if (bgChanged) renderBgDownloads();
 
     // Debounced live refresh of All-Tabs counts & grouped list whenever any tab captures media
     if (anyTabMediaChanged) {
@@ -2064,11 +2781,12 @@ async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeTab = tab || null;
 
-  // Instant cached load of active tab, all-open-tabs count, and Google Drive status
+  // Instant cached load of active tab, all-open-tabs count, Google Drive & Companion status
   await Promise.all([
     loadTabMedia(false),
     loadAllTabsMedia({ deepScan: false }),
-    refreshGdriveStatus()
+    refreshGdriveStatus(),
+    checkCompanion(false)
   ]);
 
   // Background deep scan for the active scope
@@ -2077,9 +2795,6 @@ async function init() {
   } else {
     await loadTabMedia(true);
     await loadAllTabsMedia({ deepScan: false });
-    if (isYouTubeUrl(activeTab?.url)) {
-      checkCompanion(false);
-    }
   }
 }
 

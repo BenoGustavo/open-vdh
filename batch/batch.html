@@ -19,7 +19,7 @@
       </div>
       <div class="header-right">
         <button id="btn-theme" class="icon-btn" title="Alternar tema"></button>
-        <span class="pill-badge">OpenVDH v3.0</span>
+        <span class="pill-badge">OpenVDH v3.1</span>
       </div>
     </header>
 
@@ -52,6 +52,7 @@
             <span>Modo de scan:</span>
             <select id="select-scan-mode">
               <option value="auto" selected>Auto Inteligente (HTML + Iframes → Aba oculta se precisar)</option>
+              <option value="companion">Companion (YouTube / Playlists / 1.000+ sites)</option>
               <option value="deep">Profundo (Abas ocultas + Players JS / Click Play)</option>
               <option value="fast">Rápido (HTML + Iframes + JSON/Base64)</option>
             </select>
@@ -144,13 +145,15 @@
             <span><strong>1 único .ZIP</strong></span>
           </label>
           <label class="inline-opt">
-            <span>Qualidade HLS/DASH:</span>
+            <span>Qualidade:</span>
             <select id="select-quality">
               <option value="best" selected>Melhor</option>
               <option value="1080">Até 1080p</option>
               <option value="720">Até 720p</option>
               <option value="480">Até 480p</option>
               <option value="lowest">Menor</option>
+              <option value="audio_m4a">Áudio M4A (Original)</option>
+              <option value="audio_mp3">Áudio MP3 (320 kbps)</option>
             </select>
           </label>
           <input id="input-subfolder" type="text" class="subfolder-input" value="OpenVDH_Lote" title="Nome do arquivo .zip (ou subpasta se desmarcar ZIP)" placeholder="Nome do ZIP / pasta" />
