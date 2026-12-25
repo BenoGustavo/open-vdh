@@ -617,3 +617,58 @@ test('gdrive-client: onTokenExpired timeout rejects cleanly', async (t) => {
   );
   assert.ok(Date.now() - startedAt < 2000, 'should fail promptly on token refresh timeout');
 });
+
+test('gdrive-client: permanent 403 and non-timeout refresh errors fail immediately on attempt 1', async (t) => {
+  let putCalls = 0;
+  let refreshCalls = 0;
+  let mode = '403';
+  let sessionUrl = '';
+  const srv = await startMockServer(async (req, res) => {
+    if (req.method === 'POST') {
+      await readBody(req);
+      res.writeHead(200, { Location: sessionUrl });
+      res.end();
+      return;
+    }
+    putCalls++;
+    await readBody(req);
+    if (mode === '403') {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'insufficient permissions' } }));
+      return;
+    }
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'expired' } }));
+  });
+  sessionUrl = `${srv.baseUrl}/session/perm`;
+  t.after(() => srv.close());
+
+  await assert.rejects(
+    uploadBlobToGoogleDrive({
+      blob: makeDiskSliceAdapter(Buffer.alloc(1024), 'video/mp4'),
+      filename: 'forbidden.mp4',
+      accessToken: 'ya29.tok',
+      uploadBaseUrl: srv.baseUrl
+    }),
+    (err) => err.status === 403 && /insufficient permissions/.test(err.message)
+  );
+  assert.equal(putCalls, 1, '403 must not retry');
+
+  putCalls = 0;
+  mode = '401';
+  await assert.rejects(
+    uploadBlobToGoogleDrive({
+      blob: makeDiskSliceAdapter(Buffer.alloc(1024), 'video/mp4'),
+      filename: 'refresh-fail.mp4',
+      accessToken: 'ya29.tok',
+      uploadBaseUrl: srv.baseUrl,
+      onTokenExpired: async () => {
+        refreshCalls++;
+        throw new Error('oauth revoked ya29.secret');
+      }
+    }),
+    (err) => err.message.includes('oauth revoked [REDACTED]') && !err.message.includes('ya29.secret')
+  );
+  assert.equal(putCalls, 1, 'failed token refresh must not retry chunk PUT');
+  assert.equal(refreshCalls, 1, 'failed token refresh must only be called once');
+});

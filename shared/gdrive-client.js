@@ -466,6 +466,14 @@ export async function uploadBlobToGoogleDrive({
           }, timeoutMs);
         })
       ]);
+    } catch (err) {
+      if (err && typeof err === 'object') {
+        err.noRetry = true;
+        throw err;
+      }
+      const wrapped = new Error(String(err));
+      wrapped.noRetry = true;
+      throw wrapped;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -679,7 +687,10 @@ export async function uploadBlobToGoogleDrive({
         } catch {
           // ignore
         }
-        throw new Error(`Falha ao enviar para o Google Drive: ${errMsg}`);
+        const httpErr = new Error(`Falha ao enviar para o Google Drive: ${errMsg}`);
+        httpErr.status = res.status;
+        httpErr.noRetry = true;
+        throw httpErr;
       } catch (err) {
         if (err?.name === 'AbortError' || signal?.aborted) {
           throw new DOMException('Upload cancelado.', 'AbortError');
