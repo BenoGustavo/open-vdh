@@ -129,6 +129,7 @@ export function createCompanionClient({
         if (!entry) return;
         pendingRpcs.delete(msg.reqId);
         const { type: _type, reqId: _reqId, ...rest } = msg;
+        if (rest.ok && entry.onOk) entry.onOk(rest);
         entry.resolve(rest);
         scheduleIdleDisconnect();
         return;
@@ -153,13 +154,13 @@ export function createCompanionClient({
     return { ok: true, port: p };
   };
 
-  const sendRpc = (payload) => {
+  const sendRpc = (payload, { onOk } = {}) => {
     const conn = ensurePort();
     if (!conn.ok) return Promise.resolve({ ok: false, error: conn.error });
     clearIdleTimer();
     const reqId = `r_${++reqSeq}`;
     return new Promise((resolve) => {
-      pendingRpcs.set(reqId, { resolve });
+      pendingRpcs.set(reqId, { resolve, onOk });
       try {
         conn.port.postMessage({ ...payload, reqId });
       } catch (err) {
@@ -171,16 +172,15 @@ export function createCompanionClient({
     });
   };
 
-  const startTrackedJob = async (action, params) => {
-    const resp = await sendRpc({ action, ...params });
-    if (resp?.ok && params?.jobId) {
-      activeJobIds.add(params.jobId);
-      clearIdleTimer();
-    } else {
-      scheduleIdleDisconnect();
-    }
-    return resp;
-  };
+  const startTrackedJob = (action, params) =>
+    sendRpc(
+      { action, ...params },
+      {
+        onOk: () => {
+          if (params?.jobId) activeJobIds.add(params.jobId);
+        }
+      }
+    );
 
   return {
     async ping() {

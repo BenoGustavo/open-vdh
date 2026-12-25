@@ -1766,3 +1766,35 @@ test('companion-bridge: abrupt onDisconnect resolves pending RPCs, clears active
   assert.deepEqual(disconnects, ['Native host has exited.']);
   assert.equal(client.cancelJob('ja'), false, 'cancelJob must return false when disconnected');
 });
+
+test('companion-bridge: same-turn response(ok) + terminal job_progress does not leak activeJobIds or block idle disconnect', async () => {
+  let activePort = null;
+  const progressEvents = [];
+  const client = createCompanionClient({
+    idleTimeoutMs: 40,
+    onJobProgress: (jobId, patch) => progressEvents.push({ jobId, patch }),
+    connectNative: () => {
+      activePort = createMockNativePort();
+      return activePort;
+    }
+  });
+
+  const pDl = client.startDownload({
+    jobId: 'j_same_turn',
+    url: 'https://www.youtube.com/watch?v=fffffffffff',
+    preset: 'best',
+    filename: 'SameTurn'
+  });
+  const reqId = activePort.posted[0].reqId;
+
+  activePort.emitMessage({ type: 'response', reqId, ok: true });
+  activePort.emitMessage({ type: 'job_progress', jobId: 'j_same_turn', patch: { status: 'completed', percent: 100 } });
+
+  const ack = await pDl;
+  assert.equal(ack.ok, true);
+  assert.equal(progressEvents.length, 1);
+  assert.equal(client.hasActiveActivity(), false, 'jobId must not leak in activeJobIds across same-turn ack + terminal progress');
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(activePort.disconnected, true, 'idleTimeoutMs must still auto-disconnect after same-turn completion');
+});

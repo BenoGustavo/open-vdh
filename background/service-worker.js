@@ -137,6 +137,7 @@ function setCachedProbe(key, data) {
 
 const companionPendingPatches = new Map();
 const companionJobMeta = new Map();
+const companionCancelledBeforeAck = new Set();
 
 function combineRawCompanionPatches(prevPatch, nextPatch) {
   const merged = { ...prevPatch, ...nextPatch };
@@ -210,6 +211,7 @@ async function reconcileOrphanedCompanionJobs(reason = 'Conexão com o Companion
   }
   companionPendingPatches.clear();
   companionJobMeta.clear();
+  companionCancelledBeforeAck.clear();
   await enqueueBgDownloadsUpdate(async () => {
     const list = await readBgDownloads();
     let changed = false;
@@ -2622,9 +2624,12 @@ async function handleMessage(message, sender) {
             return { ok: false, error: 'Pausa não suportada no Companion.' };
           }
           if (!companionClient.cancelJob(jobId)) {
-            const pending = clearPendingCompanionPatch(jobId);
-            companionJobMeta.delete(jobId);
-            await applyCompanionPatchNow(jobId, { ...(pending || {}), status: 'cancelled' });
+            if (COMPANION_ACTIVE_STATUSES.has(target.status)) {
+              companionCancelledBeforeAck.add(jobId);
+              const pending = clearPendingCompanionPatch(jobId);
+              companionJobMeta.delete(jobId);
+              await applyCompanionPatchNow(jobId, { ...(pending || {}), status: 'cancelled' });
+            }
           }
           return { ok: true };
         }
@@ -3161,18 +3166,25 @@ async function handleMessage(message, sender) {
       });
       companionJobMeta.set(jobId, { status: 'analyzing', phase: 'analyzing' });
 
-      const ack = await companionClient.startDownload({
-        jobId,
-        url,
-        preset,
-        ...(formatId ? { formatId } : {}),
-        ...(subtitleLang ? { subtitleLang } : {}),
-        ...(subtitleAuto ? { subtitleAuto: true } : {}),
-        filename: filename || title || 'video',
-        subfolder,
-        destination,
-        ...(drive ? { drive } : {})
-      });
+      let ack;
+      try {
+        ack = await companionClient.startDownload({
+          jobId,
+          url,
+          preset,
+          ...(formatId ? { formatId } : {}),
+          ...(subtitleLang ? { subtitleLang } : {}),
+          ...(subtitleAuto ? { subtitleAuto: true } : {}),
+          filename: filename || title || 'video',
+          subfolder,
+          destination,
+          ...(drive ? { drive } : {})
+        });
+      } finally {
+        if (companionCancelledBeforeAck.delete(jobId) && ack?.ok) {
+          companionClient.cancelJob(jobId);
+        }
+      }
 
       if (!ack?.ok) {
         clearPendingCompanionPatch(jobId);
@@ -3245,14 +3257,21 @@ async function handleMessage(message, sender) {
       });
       companionJobMeta.set(jobId, { status: 'analyzing', phase: 'batch_individual' });
 
-      const ack = await companionClient.startBatchDownload({
-        jobId,
-        items,
-        preset,
-        subfolder,
-        destination,
-        ...(drive ? { drive } : {})
-      });
+      let ack;
+      try {
+        ack = await companionClient.startBatchDownload({
+          jobId,
+          items,
+          preset,
+          subfolder,
+          destination,
+          ...(drive ? { drive } : {})
+        });
+      } finally {
+        if (companionCancelledBeforeAck.delete(jobId) && ack?.ok) {
+          companionClient.cancelJob(jobId);
+        }
+      }
 
       if (!ack?.ok) {
         clearPendingCompanionPatch(jobId);
