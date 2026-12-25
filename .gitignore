@@ -5,3 +5,6 @@ Thumbs.db
 *.zip
 .worktrees/
 .superpowers/
+companion/com.openvdh.companion.json
+companion/companion-host.cmd
+companion/companion-host.sh
