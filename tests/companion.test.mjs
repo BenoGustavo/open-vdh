@@ -709,8 +709,7 @@ import {
   encodeNativeMessage,
   createNativeReader,
   createNativeWriter,
-  deliverLocalFile,
-  killProcessTree
+  deliverLocalFile
 } from '../companion/host.mjs';
 import {
   HOST_NAME,
@@ -1464,6 +1463,44 @@ test('host subprocess: 4th concurrent download rejected without leaking activeJo
   const ack5 = await h.collector.waitFor((m) => m.reqId === 'c5');
   assert.equal(ack5.ok, true);
   await h.collector.waitFor((m) => m.jobId === 'jc5' && m.patch?.status === 'completed');
+});
+
+test('host subprocess: burst frames prevent TOCTOU >3 cap bypass and duplicate jobId overwrite', async (t) => {
+  const h = await createHostHarness(t, { stubCode: STUB_YTDLP_CODE });
+  const burstFrames = [
+    { action: 'download', reqId: 'b1', jobId: 'jb1', url: 'https://www.youtube.com/watch?v=sleep-forever-b1', preset: 'video_720', filename: 'B1', subfolder: '', destination: 'local' },
+    { action: 'download', reqId: 'b1-dup', jobId: 'jb1', url: 'https://www.youtube.com/watch?v=sleep-forever-b1d', preset: 'video_720', filename: 'B1D', subfolder: '', destination: 'local' },
+    { action: 'download', reqId: 'b2', jobId: 'jb2', url: 'https://www.youtube.com/watch?v=sleep-forever-b2', preset: 'video_720', filename: 'B2', subfolder: '', destination: 'local' },
+    { action: 'batch_download', reqId: 'b3', jobId: 'jb3', preset: 'video_720', subfolder: 'Burst', destination: 'local', items: [{ id: 'bi1', url: 'https://www.youtube.com/watch?v=sleep-forever-b3', title: 'B3' }] },
+    { action: 'download', reqId: 'b4', jobId: 'jb4', url: 'https://www.youtube.com/watch?v=sleep-forever-b4', preset: 'video_720', filename: 'B4', subfolder: '', destination: 'local' },
+    { action: 'batch_download', reqId: 'b4-dup', jobId: 'jb3', preset: 'video_720', subfolder: 'Burst', destination: 'local', items: [{ id: 'bi2', url: 'https://www.youtube.com/watch?v=sleep-forever-b4d', title: 'B4D' }] }
+  ];
+  h.proc.stdin.write(Buffer.concat(burstFrames.map((m) => encodeNativeMessage(m))));
+
+  const acks = {};
+  for (const frame of burstFrames) {
+    acks[frame.reqId] = await h.collector.waitFor((m) => m.reqId === frame.reqId);
+  }
+
+  assert.equal(acks.b1.ok, true);
+  assert.equal(acks['b1-dup'].ok, false, 'duplicate download jobId in same burst must be rejected');
+  assert.match(acks['b1-dup'].error, /execu[çc][aã]o/i);
+  assert.equal(acks.b2.ok, true);
+  assert.equal(acks.b3.ok, true);
+  assert.equal(acks.b4.ok, false, '4th concurrent job in same burst must be rejected');
+  assert.match(acks.b4.error, /limite/i);
+  assert.equal(acks['b4-dup'].ok, false, 'duplicate batch jobId in same burst must be rejected');
+
+  for (const id of ['jb1', 'jb2', 'jb3']) h.send({ action: 'cancel', jobId: id });
+  for (const id of ['jb1', 'jb2', 'jb3']) {
+    await h.collector.waitFor((m) => m.jobId === id && m.patch?.status === 'cancelled');
+  }
+
+  // Verify no leaked slots after burst cancellation
+  h.send({ action: 'download', reqId: 'b-after', jobId: 'jb-after', url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', preset: 'video_720', filename: 'BAfter', subfolder: '', destination: 'local' });
+  const ackAfter = await h.collector.waitFor((m) => m.reqId === 'b-after');
+  assert.equal(ackAfter.ok, true);
+  await h.collector.waitFor((m) => m.jobId === 'jb-after' && m.patch?.status === 'completed');
 });
 
 test('host subprocess: cancel kills child and cleans temp dir; abrupt stdin.end() tears down and exits 0', async (t) => {

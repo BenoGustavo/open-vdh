@@ -832,6 +832,7 @@ export function startNativeHost({
     let folderId = '';
     let initialToken = '';
 
+    let job;
     try {
       if (!jobId) throw new Error('jobId inválido.');
       if (activeJobs.has(jobId)) throw new Error('jobId já está em execução.');
@@ -850,29 +851,36 @@ export function startNativeHost({
         if (!initialToken) throw new Error('Token do Google Drive ausente.');
         folderId = validateDriveFolderId(msg.drive?.folderId || '');
       }
+      // Reserve slot synchronously before any await to prevent TOCTOU cap bypass / jobId overwrite.
+      job = registerJob(jobId);
     } catch (err) {
       await sendResponse(reqId, { ok: false, error: scrubSensitiveTokens(err.message) });
       return;
     }
 
-    const binaries = await detectBinariesImpl();
-    if (!binaries.ytdlp?.installed) {
-      await sendResponse(reqId, { ok: false, error: 'yt-dlp não encontrado no sistema.' });
-      return;
-    }
-    if (preset === 'audio_mp3' && !binaries.ffmpeg?.installed) {
-      await sendResponse(reqId, { ok: false, error: 'FFmpeg é necessário para converter áudio para MP3.' });
-      return;
-    }
-
-    const resolvedDownloadsDir = await resolveDownloadsDir(binaries);
-    const job = registerJob(jobId);
-    await sendResponse(reqId, { ok: true });
-
     const tokenState = { accessToken: initialToken, folderId };
     let localPath = '';
+    let accepted = false;
 
     try {
+      const binaries = await detectBinariesImpl();
+      if (!binaries.ytdlp?.installed) {
+        await sendResponse(reqId, { ok: false, error: 'yt-dlp não encontrado no sistema.' });
+        return;
+      }
+      if (preset === 'audio_mp3' && !binaries.ffmpeg?.installed) {
+        await sendResponse(reqId, { ok: false, error: 'FFmpeg é necessário para converter áudio para MP3.' });
+        return;
+      }
+
+      const resolvedDownloadsDir = await resolveDownloadsDir(binaries);
+      accepted = true;
+      await sendResponse(reqId, { ok: true });
+      if (job.cancelled) {
+        sendProgress(jobId, { status: 'cancelled' });
+        return;
+      }
+
       job.tmpDir = await createJobTempDir();
       sendProgress(jobId, { status: 'analyzing', phase: 'analyzing', percent: 0 });
 
@@ -994,7 +1002,9 @@ export function startNativeHost({
         ...(driveInfo ? { driveFileId: driveInfo.id, driveWebViewLink: driveInfo.webViewLink } : {})
       });
     } catch (err) {
-      if (job.cancelled || err?.name === 'AbortError') {
+      if (!accepted) {
+        await sendResponse(reqId, { ok: false, error: scrubSensitiveTokens(err?.message || String(err)) });
+      } else if (job.cancelled || err?.name === 'AbortError') {
         sendProgress(jobId, { status: 'cancelled', ...(localPath ? { localPath } : {}) });
       } else {
         sendProgress(jobId, {
@@ -1021,6 +1031,7 @@ export function startNativeHost({
     let initialToken = '';
     let items;
 
+    let job;
     try {
       if (!jobId) throw new Error('jobId inválido.');
       if (activeJobs.has(jobId)) throw new Error('jobId já está em execução.');
@@ -1050,31 +1061,40 @@ export function startNativeHost({
         title: String(it?.title || `Vídeo ${idx + 1}`),
         isLive: Boolean(it?.isLive)
       }));
+      // Reserve slot synchronously before any await to prevent TOCTOU cap bypass / jobId overwrite.
+      job = registerJob(jobId);
     } catch (err) {
       await sendResponse(reqId, { ok: false, error: scrubSensitiveTokens(err.message) });
       return;
     }
 
-    const binaries = await detectBinariesImpl();
-    if (!binaries.ytdlp?.installed) {
-      await sendResponse(reqId, { ok: false, error: 'yt-dlp não encontrado no sistema.' });
-      return;
-    }
-    if (preset === 'audio_mp3' && !binaries.ffmpeg?.installed) {
-      await sendResponse(reqId, { ok: false, error: 'FFmpeg é necessário para converter áudio para MP3.' });
-      return;
-    }
-
-    const resolvedDownloadsDir = await resolveDownloadsDir(binaries);
-    const job = registerJob(jobId);
-    await sendResponse(reqId, { ok: true });
-
     const tokenState = { accessToken: initialToken, folderId };
     let okCount = 0;
     let failed = 0;
     const total = items.length;
+    let accepted = false;
+    let binaries;
+    let resolvedDownloadsDir;
 
     try {
+      binaries = await detectBinariesImpl();
+      if (!binaries.ytdlp?.installed) {
+        await sendResponse(reqId, { ok: false, error: 'yt-dlp não encontrado no sistema.' });
+        return;
+      }
+      if (preset === 'audio_mp3' && !binaries.ffmpeg?.installed) {
+        await sendResponse(reqId, { ok: false, error: 'FFmpeg é necessário para converter áudio para MP3.' });
+        return;
+      }
+
+      resolvedDownloadsDir = await resolveDownloadsDir(binaries);
+      accepted = true;
+      await sendResponse(reqId, { ok: true });
+      if (job.cancelled) {
+        sendProgress(jobId, { status: 'cancelled', completed: 0, total, okCount: 0, failed: 0 });
+        return;
+      }
+
       for (let i = 0; i < total; i++) {
         if (job.cancelled) break;
         const item = items[i];
@@ -1246,6 +1266,21 @@ export function startNativeHost({
           percent: 100,
           etaSeconds: 0,
           completed: total,
+          total,
+          okCount,
+          failed
+        });
+      }
+    } catch (err) {
+      if (!accepted) {
+        await sendResponse(reqId, { ok: false, error: scrubSensitiveTokens(err?.message || String(err)) });
+      } else if (job.cancelled || err?.name === 'AbortError') {
+        sendProgress(jobId, { status: 'cancelled', completed: okCount + failed, total, okCount, failed });
+      } else {
+        sendProgress(jobId, {
+          status: 'error',
+          error: scrubSensitiveTokens(err?.message || String(err)),
+          completed: okCount + failed,
           total,
           okCount,
           failed
