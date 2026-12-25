@@ -25,7 +25,11 @@ import {
   removeHeaderRule
 } from '../shared/dnr-rules.js';
 import { getSettings, saveSettings } from '../shared/settings.js';
-import { pingCompanion, sendDownloadToCompanion } from '../shared/companion-bridge.js';
+import {
+  buildProbeCacheKey,
+  mergeCompanionJobPatch,
+  createCompanionClient
+} from '../shared/companion-bridge.js';
 import {
   getExtensionRedirectUri,
   extractDriveFolderId,
@@ -37,12 +41,17 @@ import {
   uploadBlobToGoogleDrive
 } from '../shared/gdrive-client.js';
 
-const SW_VERSION = '3.0.0';
+const SW_VERSION = '3.1.0';
 const MAX_ITEMS_PER_TAB = 100;
 const DIRECT_OFFSCREEN_MAX_BYTES = 450 * 1024 * 1024; // Stream <= 450MB via verified Offscreen Blob; larger via DNR direct download
 const MAX_BG_DOWNLOADS = 30;
 const REQUEST_HEADER_TTL_MS = 60_000;
 const BG_DOWNLOADS_KEY = 'bg_downloads';
+const COMPANION_PROBE_TTL_MS = 10 * 60 * 1000;
+const COMPANION_PROBE_MAX_ENTRIES = 40;
+const COMPANION_PROGRESS_COALESCE_MS = 280;
+const COMPANION_ACTIVE_STATUSES = new Set(['analyzing', 'downloading', 'muxing', 'uploading', 'paused']);
+const COMPANION_TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'error']);
 
 const requestHeadersMap = new Map();
 const tabWriteQueues = new Map();
@@ -112,6 +121,135 @@ async function writeBgDownloads(list) {
   await chrome.storage.session.set({ [BG_DOWNLOADS_KEY]: trimmed });
   return trimmed;
 }
+
+const companionProbeCache = new Map();
+function getCachedProbe(key) {
+  const hit = companionProbeCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > COMPANION_PROBE_TTL_MS) { companionProbeCache.delete(key); return null; }
+  return hit.data;
+}
+function setCachedProbe(key, data) {
+  companionProbeCache.delete(key);
+  companionProbeCache.set(key, { ts: Date.now(), data });
+  if (companionProbeCache.size > COMPANION_PROBE_MAX_ENTRIES) companionProbeCache.delete(companionProbeCache.keys().next().value);
+}
+
+const companionPendingPatches = new Map();
+const companionJobMeta = new Map();
+
+function combineRawCompanionPatches(prevPatch, nextPatch) {
+  const merged = { ...prevPatch, ...nextPatch };
+  if (prevPatch.itemStatePatch || nextPatch.itemStatePatch) {
+    merged.itemStatePatch = { ...(prevPatch.itemStatePatch || {}) };
+    for (const [id, itemPatch] of Object.entries(nextPatch.itemStatePatch || {})) {
+      if (itemPatch && typeof itemPatch === 'object') {
+        merged.itemStatePatch[id] = { ...(merged.itemStatePatch[id] || {}), ...itemPatch };
+      }
+    }
+  }
+  return merged;
+}
+
+function applyCompanionPatchNow(jobId, patch) {
+  return enqueueBgDownloadsUpdate(async () => {
+    const list = await readBgDownloads();
+    const idx = list.findIndex((j) => j.jobId === jobId);
+    if (idx >= 0) {
+      list[idx] = mergeCompanionJobPatch(list[idx], patch);
+      await writeBgDownloads(list);
+    }
+  });
+}
+
+function clearPendingCompanionPatch(jobId) {
+  const entry = companionPendingPatches.get(jobId);
+  if (!entry) return null;
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  companionPendingPatches.delete(jobId);
+  return entry.patch;
+}
+
+function scheduleCompanionJobPatch(jobId, patch) {
+  if (!jobId || !patch || typeof patch !== 'object') return;
+  const prevMeta = companionJobMeta.get(jobId) || {};
+  const statusChanged = Boolean(patch.status && prevMeta.status && patch.status !== prevMeta.status);
+  const phaseChanged = Boolean(patch.phase && prevMeta.phase && patch.phase !== prevMeta.phase);
+  const isTerminal = COMPANION_TERMINAL_STATUSES.has(patch.status);
+  if (isTerminal) {
+    companionJobMeta.delete(jobId);
+  } else {
+    companionJobMeta.set(jobId, {
+      status: patch.status || prevMeta.status || '',
+      phase: patch.phase || prevMeta.phase || ''
+    });
+  }
+
+  const prevBuffered = companionPendingPatches.get(jobId)?.patch || null;
+  const combined = prevBuffered ? combineRawCompanionPatches(prevBuffered, patch) : patch;
+  if (isTerminal || statusChanged || phaseChanged) {
+    clearPendingCompanionPatch(jobId);
+    applyCompanionPatchNow(jobId, combined);
+    return;
+  }
+  const existing = companionPendingPatches.get(jobId);
+  if (existing) {
+    existing.patch = combined;
+    return;
+  }
+  const timer = setTimeout(() => {
+    const flushed = clearPendingCompanionPatch(jobId);
+    if (flushed) applyCompanionPatchNow(jobId, flushed);
+  }, COMPANION_PROGRESS_COALESCE_MS);
+  companionPendingPatches.set(jobId, { patch: combined, timer });
+}
+
+async function reconcileOrphanedCompanionJobs(reason = 'Conexão com o Companion interrompida.') {
+  for (const entry of companionPendingPatches.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+  }
+  companionPendingPatches.clear();
+  companionJobMeta.clear();
+  await enqueueBgDownloadsUpdate(async () => {
+    const list = await readBgDownloads();
+    let changed = false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.source === 'companion' && COMPANION_ACTIVE_STATUSES.has(list[i].status)) {
+        list[i] = { ...list[i], status: 'error', error: reason };
+        changed = true;
+      }
+    }
+    if (changed) await writeBgDownloads(list);
+  });
+}
+
+const companionClient = createCompanionClient({
+  onJobProgress: (jobId, patch) => {
+    scheduleCompanionJobPatch(jobId, patch);
+  },
+  onDriveRefreshToken: async (jobId, subfolder) => {
+    try {
+      const ctx = await resolveDriveUploadContext({ subfolder, forceRefresh: true });
+      companionClient.sendDriveTokenReply({
+        jobId,
+        ok: true,
+        accessToken: ctx.accessToken,
+        folderId: ctx.folderId
+      });
+    } catch (err) {
+      companionClient.sendDriveTokenReply({
+        jobId,
+        ok: false,
+        error: err?.message || 'Falha ao renovar token do Google Drive.'
+      });
+    }
+  },
+  onDisconnect: () => {
+    reconcileOrphanedCompanionJobs('Conexão com o Companion interrompida.').catch(() => {});
+  }
+});
+
+reconcileOrphanedCompanionJobs('Conexão com o Companion interrompida.').catch(() => {});
 
 async function readTabState(tabId) {
   const key = tabStorageKey(tabId);
@@ -2124,7 +2262,8 @@ async function handleMessage(message, sender) {
           'PROBE_DIRECT_MEDIA',
           'PAGE_STREAM_PROXY',
           'GOOGLE_DRIVE',
-          'FETCH_PAGE_HTML'
+          'FETCH_PAGE_HTML',
+          'COMPANION_V31'
         ]
       };
     }
@@ -2475,6 +2614,21 @@ async function handleMessage(message, sender) {
 
     case 'CONTROL_BG_DOWNLOAD': {
       const { jobId, command } = message;
+      if (command === 'pause' || command === 'resume' || command === 'cancel') {
+        const list = await readBgDownloads();
+        const target = list.find((j) => j.jobId === jobId);
+        if (target?.source === 'companion') {
+          if (command === 'pause' || command === 'resume') {
+            return { ok: false, error: 'Pausa não suportada no Companion.' };
+          }
+          if (!companionClient.cancelJob(jobId)) {
+            const pending = clearPendingCompanionPatch(jobId);
+            companionJobMeta.delete(jobId);
+            await applyCompanionPatchNow(jobId, { ...(pending || {}), status: 'cancelled' });
+          }
+          return { ok: true };
+        }
+      }
       if (command === 'pause') {
         await sendToOffscreen({ action: 'OFFSCREEN_PAUSE', jobId });
       } else if (command === 'resume') {
@@ -2913,16 +3067,204 @@ async function handleMessage(message, sender) {
       return { ok: true, settings: await saveSettings(message.settings || {}) };
 
     case 'COMPANION_PING':
-      return pingCompanion();
+      return companionClient.ping();
 
-    case 'COMPANION_DOWNLOAD':
-      return sendDownloadToCompanion({
-        url: message.url,
-        referer: message.referer || '',
-        origin: message.origin || '',
-        filename: message.filename || '',
-        tool: message.tool || 'yt-dlp'
+    case 'COMPANION_PROBE': {
+      const url = String(message.url || '').trim();
+      if (!url) return { ok: false, error: 'URL ausente.' };
+      const key = buildProbeCacheKey('probe', url);
+      if (!message.forceRefresh) {
+        const cached = getCachedProbe(key);
+        if (cached) return { ok: true, data: cached, cached: true };
+      }
+      const res = await companionClient.probe(url);
+      if (res?.ok && res.data) {
+        setCachedProbe(key, res.data);
+        return { ok: true, data: res.data, cached: false };
+      }
+      return { ok: false, error: res?.error || 'Falha ao analisar URL no Companion.' };
+    }
+
+    case 'COMPANION_PROBE_PLAYLIST': {
+      const url = String(message.url || '').trim();
+      if (!url) return { ok: false, error: 'URL da playlist ausente.' };
+      const maxItems = message.maxItems ?? 250;
+      const key = buildProbeCacheKey('playlist', url, maxItems);
+      if (!message.forceRefresh) {
+        const cached = getCachedProbe(key);
+        if (cached) return { ok: true, data: cached, cached: true };
+      }
+      const res = await companionClient.probePlaylist(url, maxItems);
+      if (res?.ok && res.data) {
+        setCachedProbe(key, res.data);
+        return { ok: true, data: res.data, cached: false };
+      }
+      return { ok: false, error: res?.error || 'Falha ao analisar playlist no Companion.' };
+    }
+
+    case 'COMPANION_DOWNLOAD': {
+      const {
+        url = '',
+        preset = 'best',
+        formatId = '',
+        subtitleLang = '',
+        subtitleAuto = false,
+        filename = '',
+        subfolder = '',
+        destination: msgDest = '',
+        title = ''
+      } = message;
+      if (!url) return { ok: false, error: 'URL ausente.' };
+
+      const settings = await getSettings();
+      const destination = resolveDestination(msgDest, settings);
+      const useDrive = destination === 'gdrive' || destination === 'both';
+      let drive = null;
+      if (useDrive) {
+        try {
+          const ctx = await resolveDriveUploadContext({ subfolder });
+          drive = { accessToken: ctx.accessToken, folderId: ctx.folderId };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'Google Drive desconectado ou sessão expirada.' };
+        }
+      }
+
+      const jobId = `cmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const initialJob = {
+        jobId,
+        source: 'companion',
+        title: title || filename || getHostname(url) || 'Download Companion',
+        format: preset === 'subtitle' ? 'SRT' : preset === 'audio_mp3' ? 'MP3' : preset === 'audio_m4a' ? 'M4A' : 'MP4',
+        destination,
+        url,
+        status: 'analyzing',
+        phase: 'analyzing',
+        percent: 0,
+        completed: 0,
+        failed: 0,
+        total: 1,
+        downloadedBytes: 0,
+        speedBps: 0,
+        etaSeconds: null,
+        filename: filename || '',
+        driveFileId: '',
+        driveWebViewLink: '',
+        error: '',
+        warning: '',
+        startedAt: Date.now()
+      };
+
+      await enqueueBgDownloadsUpdate(async () => {
+        const list = await readBgDownloads();
+        list.unshift(initialJob);
+        await writeBgDownloads(list);
       });
+      companionJobMeta.set(jobId, { status: 'analyzing', phase: 'analyzing' });
+
+      const ack = await companionClient.startDownload({
+        jobId,
+        url,
+        preset,
+        ...(formatId ? { formatId } : {}),
+        ...(subtitleLang ? { subtitleLang } : {}),
+        ...(subtitleAuto ? { subtitleAuto: true } : {}),
+        filename: filename || title || 'video',
+        subfolder,
+        destination,
+        ...(drive ? { drive } : {})
+      });
+
+      if (!ack?.ok) {
+        clearPendingCompanionPatch(jobId);
+        companionJobMeta.delete(jobId);
+        await enqueueBgDownloadsUpdate(async () => {
+          const list = await readBgDownloads();
+          await writeBgDownloads(list.filter((j) => j.jobId !== jobId));
+        });
+        return { ok: false, jobId, error: ack?.error || 'Falha ao iniciar download no Companion.' };
+      }
+      return { ok: true, jobId };
+    }
+
+    case 'COMPANION_BATCH_DOWNLOAD': {
+      const {
+        items = [],
+        preset = 'best',
+        subfolder = '',
+        destination: msgDest = '',
+        title = ''
+      } = message;
+      if (!Array.isArray(items) || items.length === 0) {
+        return { ok: false, error: 'Nenhum item selecionado para o lote.' };
+      }
+
+      const settings = await getSettings();
+      const destination = resolveDestination(msgDest, settings);
+      const useDrive = destination === 'gdrive' || destination === 'both';
+      let drive = null;
+      if (useDrive) {
+        try {
+          const ctx = await resolveDriveUploadContext({ subfolder });
+          drive = { accessToken: ctx.accessToken, folderId: ctx.folderId };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'Google Drive desconectado ou sessão expirada.' };
+        }
+      }
+
+      const jobId = `cmpb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const initialJob = {
+        jobId,
+        source: 'companion',
+        title: title || `Playlist Companion (${items.length} itens)`,
+        format: preset === 'audio_mp3' ? 'MP3' : preset === 'audio_m4a' ? 'M4A' : 'MP4',
+        destination,
+        url: '',
+        status: 'analyzing',
+        phase: 'batch_individual',
+        percent: 0,
+        completed: 0,
+        okCount: 0,
+        failed: 0,
+        total: items.length,
+        downloadedBytes: 0,
+        speedBps: 0,
+        etaSeconds: null,
+        filename: subfolder || '',
+        driveFileId: '',
+        driveWebViewLink: '',
+        itemStates: {},
+        error: '',
+        warning: '',
+        startedAt: Date.now()
+      };
+
+      await enqueueBgDownloadsUpdate(async () => {
+        const list = await readBgDownloads();
+        list.unshift(initialJob);
+        await writeBgDownloads(list);
+      });
+      companionJobMeta.set(jobId, { status: 'analyzing', phase: 'batch_individual' });
+
+      const ack = await companionClient.startBatchDownload({
+        jobId,
+        items,
+        preset,
+        subfolder,
+        destination,
+        ...(drive ? { drive } : {})
+      });
+
+      if (!ack?.ok) {
+        clearPendingCompanionPatch(jobId);
+        companionJobMeta.delete(jobId);
+        await enqueueBgDownloadsUpdate(async () => {
+          const list = await readBgDownloads();
+          await writeBgDownloads(list.filter((j) => j.jobId !== jobId));
+        });
+        return { ok: false, jobId, error: ack?.error || 'Falha ao iniciar lote no Companion.' };
+      }
+      return { ok: true, jobId };
+    }
 
     default:
       return { ok: false, error: `Ação desconhecida: ${message.action}` };

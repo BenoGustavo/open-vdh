@@ -1589,3 +1589,180 @@ test('setup: validateExtensionId, OS targets, manifest merge, and launcher escap
   assert.ok(posixSh.content.includes("'/opt/it'\\''s $HOME/node'"));
   assert.ok(posixSh.content.includes("'/opt/repo'\\''s dir/host.mjs'"));
 });
+
+// ---------------------------------------------------------------------------
+// companion-bridge.js tests
+// ---------------------------------------------------------------------------
+
+import {
+  COMPANION_HOST_NAME,
+  buildProbeCacheKey,
+  mergeCompanionJobPatch,
+  createCompanionClient
+} from '../shared/companion-bridge.js';
+
+function createMockNativePort(onPost) {
+  const msgListeners = new Set();
+  const discListeners = new Set();
+  const posted = [];
+  let disconnected = false;
+  const port = {
+    posted,
+    get disconnected() { return disconnected; },
+    onMessage: {
+      addListener(fn) { msgListeners.add(fn); },
+      removeListener(fn) { msgListeners.delete(fn); }
+    },
+    onDisconnect: {
+      addListener(fn) { discListeners.add(fn); },
+      removeListener(fn) { discListeners.delete(fn); }
+    },
+    postMessage(msg) {
+      if (disconnected) throw new Error('Attempting to use a disconnected port object');
+      posted.push(msg);
+      if (onPost) onPost(msg, port);
+    },
+    disconnect() {
+      disconnected = true;
+    },
+    emitMessage(msg) {
+      for (const fn of msgListeners) fn(msg);
+    },
+    emitDisconnect(reason) {
+      disconnected = true;
+      for (const fn of discListeners) fn(reason);
+    }
+  };
+  return port;
+}
+
+test('companion-bridge: buildProbeCacheKey separates probe vs playlist and mergeCompanionJobPatch deep-merges', () => {
+  assert.equal(COMPANION_HOST_NAME, 'com.openvdh.companion');
+  const url = 'https://www.youtube.com/watch?v=abcDEF12345&list=PL1234567890abcdef&index=2';
+  const probeKey = buildProbeCacheKey('probe', url);
+  const playlistKey = buildProbeCacheKey('playlist', url, 250);
+  assert.equal(probeKey, 'probe:https://www.youtube.com/watch?v=abcDEF12345');
+  assert.equal(playlistKey, 'playlist:https://www.youtube.com/playlist?list=PL1234567890abcdef:250');
+  assert.notEqual(probeKey, playlistKey);
+
+  const prev = {
+    jobId: 'cmpb_1',
+    itemStates: {
+      a: { state: 'done', label: 'Concluído' },
+      b: { state: 'active', label: 'Baixando...' }
+    }
+  };
+  const merged = mergeCompanionJobPatch(prev, {
+    percent: 66,
+    itemStatePatch: {
+      b: { label: 'Enviando ao Drive...' },
+      c: { state: 'err', label: 'Erro' }
+    }
+  });
+  assert.equal('itemStatePatch' in merged, false, 'itemStatePatch must be stripped');
+  assert.equal(merged.percent, 66);
+  assert.deepEqual(merged.itemStates, {
+    a: { state: 'done', label: 'Concluído' },
+    b: { state: 'active', label: 'Enviando ao Drive...' },
+    c: { state: 'err', label: 'Erro' }
+  });
+  assert.equal(prev.itemStates.b.label, 'Baixando...', 'must not mutate prevJob');
+});
+
+test('companion-bridge: ping, keepalive ignored, concurrent RPC multiplexing, and failed ack does not leak activeJobIds', async () => {
+  let connectCount = 0;
+  let activePort = null;
+  const progressEvents = [];
+  const client = createCompanionClient({
+    idleTimeoutMs: 40,
+    onJobProgress: (jobId, patch) => progressEvents.push({ jobId, patch }),
+    connectNative: () => {
+      connectCount++;
+      activePort = createMockNativePort();
+      return activePort;
+    }
+  });
+
+  // Start ping, probe, and startDownload concurrently; respond out of order with keepalive interleaved
+  const pPing = client.ping();
+  const pProbe = client.probe('https://www.youtube.com/watch?v=aaaaaaaaaaa');
+  const pDlFail = client.startDownload({ jobId: 'jf', url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb', preset: 'best', filename: 'F' });
+
+  assert.equal(connectCount, 1);
+  assert.equal(activePort.posted.length, 3);
+  const [mPing, mProbe, mDlFail] = activePort.posted;
+
+  activePort.emitMessage({ type: 'keepalive' });
+  activePort.emitMessage({ type: 'response', reqId: mDlFail.reqId, ok: false, error: 'limite atingido' });
+  activePort.emitMessage({ type: 'response', reqId: mProbe.reqId, ok: true, data: { title: 'Video A' } });
+  activePort.emitMessage({ type: 'keepalive' });
+  activePort.emitMessage({ type: 'response', reqId: mPing.reqId, ok: true, version: '3.1.0' });
+
+  const [rPing, rProbe, rDlFail] = await Promise.all([pPing, pProbe, pDlFail]);
+  assert.equal(rPing.ok, true);
+  assert.equal(rPing.installed, true);
+  assert.equal(rPing.version, '3.1.0');
+  assert.equal(rProbe.ok, true);
+  assert.deepEqual(rProbe.data, { title: 'Video A' });
+  assert.equal(rDlFail.ok, false);
+  assert.match(rDlFail.error, /limite/);
+  assert.equal(client.hasActiveActivity(), false, 'failed startDownload ack must not leave jobId active');
+
+  // Auto-disconnect after idleTimeoutMs: 40
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(activePort.disconnected, true, 'port must auto-disconnect after idle timeout');
+
+  // Reconnect cleanly on next call and verify active job prevents idle disconnect until terminal status
+  const pDlOk = client.startDownload({ jobId: 'j1', url: 'https://www.youtube.com/watch?v=ccccccccccc', preset: 'best', filename: 'OK' });
+  assert.equal(connectCount, 2, 'must reconnect transparently');
+  const mDlOk = activePort.posted[0];
+  activePort.emitMessage({ type: 'response', reqId: mDlOk.reqId, ok: true });
+  const rDlOk = await pDlOk;
+  assert.equal(rDlOk.ok, true);
+  assert.equal(client.hasActiveActivity(), true);
+
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(activePort.disconnected, false, 'active job must block idle disconnect');
+
+  activePort.emitMessage({ type: 'job_progress', jobId: 'j1', patch: { status: 'completed', percent: 100 } });
+  assert.equal(progressEvents.length, 1);
+  assert.equal(client.hasActiveActivity(), false);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(activePort.disconnected, true, 'port must disconnect once job completes and idles');
+});
+
+test('companion-bridge: abrupt onDisconnect resolves pending RPCs, clears activeJobIds, and notifies callback', async () => {
+  const ports = [];
+  const disconnects = [];
+  const refreshCalls = [];
+  const client = createCompanionClient({
+    idleTimeoutMs: 5000,
+    onDriveRefreshToken: (jobId, subfolder) => refreshCalls.push({ jobId, subfolder }),
+    onDisconnect: (reason) => disconnects.push(reason),
+    connectNative: () => {
+      const p = createMockNativePort();
+      ports.push(p);
+      return p;
+    }
+  });
+
+  const pDl = client.startDownload({ jobId: 'ja', url: 'https://www.youtube.com/watch?v=ddddddddddd', preset: 'best', filename: 'A' });
+  ports[0].emitMessage({ type: 'response', reqId: ports[0].posted[0].reqId, ok: true });
+  assert.equal((await pDl).ok, true);
+  assert.equal(client.hasActiveActivity(), true);
+
+  ports[0].emitMessage({ type: 'drive_refresh_token', jobId: 'ja', subfolder: 'Curso' });
+  assert.deepEqual(refreshCalls, [{ jobId: 'ja', subfolder: 'Curso' }]);
+  assert.equal(client.sendDriveTokenReply({ jobId: 'ja', ok: true, accessToken: 'tok', folderId: 'fld' }), true);
+  assert.deepEqual(ports[0].posted[1], { action: 'drive_token_reply', jobId: 'ja', ok: true, accessToken: 'tok', folderId: 'fld' });
+
+  const pPending = client.probe('https://www.youtube.com/watch?v=eeeeeeeeeee');
+  ports[0].emitDisconnect({ message: 'Native host has exited.' });
+
+  const rPending = await pPending;
+  assert.equal(rPending.ok, false);
+  assert.match(rPending.error, /exited/i);
+  assert.equal(client.hasActiveActivity(), false);
+  assert.deepEqual(disconnects, ['Native host has exited.']);
+  assert.equal(client.cancelJob('ja'), false, 'cancelJob must return false when disconnected');
+});
