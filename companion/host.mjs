@@ -942,7 +942,7 @@ export function startNativeHost({
         finalExt = path.extname(srcPath);
       }
 
-      const rawBase = String(msg.filename || 'video').replace(/\.[^.]+$/, '');
+      const rawBase = String(msg.filename || 'video').replace(/\.(?:mp4|mkv|webm|mov|m4v|m4a|mp3|opus|ogg|wav|flac|aac|srt|vtt)$/i, '');
       const baseLeaf = sanitizeFilenameLeaf(rawBase, Math.max(10, 100 - finalExt.length));
       let uploadPath = srcPath;
       let finalFilename = `${baseLeaf}${finalExt}`;
@@ -1098,7 +1098,7 @@ export function startNativeHost({
       for (let i = 0; i < total; i++) {
         if (job.cancelled) break;
         const item = items[i];
-        const prefix = String(i + 1).padStart(2, '0');
+        const prefix = String(i + 1).padStart(Math.max(2, String(total).length), '0');
 
         if (item.isLive) {
           failed++;

@@ -914,6 +914,7 @@ test('ytdlp: security validators reject unsafe URLs, langs, formatIds, folderIds
   assert.throws(() => validateSubtitleLang('--exec'));
 
   assert.throws(() => validateFormatId('137+140'));
+  assert.throws(() => validateFormatId('-bad'));
   assert.equal(validateFormatId('137.mp4_hd-1'), '137.mp4_hd-1');
 
   assert.equal(validateDriveFolderId(''), '');
@@ -1227,6 +1228,11 @@ if (url.includes('sleep-forever')) {
 } else if (url.includes('fail-err')) {
   process.stderr.write('ERROR: Video unavailable\\n');
   process.exit(1);
+} else if (url.includes('ext-mp4')) {
+  const mediaPath = path.join(outDir, 'media.mp4');
+  fs.writeFileSync(mediaPath, Buffer.alloc(1024, 0x44));
+  process.stdout.write('OVDH_FILE|' + mediaPath + '\\n');
+  setTimeout(() => process.exit(0), 20);
 } else {
   const mediaPath = path.join(outDir, 'media.mkv');
   fs.writeFileSync(mediaPath, Buffer.alloc(4096, 0x33));
@@ -1270,6 +1276,23 @@ test('host subprocess: ping, probe, oversized response cap, video/subtitle/missi
   const done1 = await h.collector.waitFor((m) => m.jobId === 'job-mkv' && m.patch?.status === 'completed');
   assert.ok(done1.patch.localPath.endsWith('.mkv'), `expected .mkv extension, got ${done1.patch.localPath}`);
   assert.equal(fs.existsSync(done1.patch.localPath), true);
+
+  // Preserve dots inside titles (do not strip after first/last non-media dot)
+  h.send({
+    action: 'download',
+    reqId: 'dl-dots',
+    jobId: 'job-dots',
+    url: 'https://www.youtube.com/watch?v=ext-mp4-dots',
+    preset: 'video_720',
+    filename: 'Mr. Beast — Node.js v3.1 Tutorial',
+    subfolder: '',
+    destination: 'local'
+  });
+  const ackDots = await h.collector.waitFor((m) => m.reqId === 'dl-dots');
+  assert.equal(ackDots.ok, true);
+  const doneDots = await h.collector.waitFor((m) => m.jobId === 'job-dots' && m.patch?.status === 'completed');
+  assert.equal(path.basename(doneDots.patch.localPath), 'Mr. Beast — Node.js v3.1 Tutorial.mp4');
+  assert.equal(fs.existsSync(doneDots.patch.localPath), true);
 
   // Subtitle .vtt -> .srt
   h.send({

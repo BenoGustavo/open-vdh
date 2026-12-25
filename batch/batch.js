@@ -1158,6 +1158,17 @@ async function runBatchDownload() {
       }
     } else {
       activeCompanionJobId = startRes.jobId;
+      if (batchCancelled) {
+        await sendMessage({ action: 'CONTROL_BG_DOWNLOAD', jobId: startRes.jobId, command: 'cancel' });
+        await waitForBgJobCompletion(startRes.jobId);
+        activeCompanionJobId = null;
+        batchRunning = false;
+        btnBatchStop.classList.add('hidden');
+        batchStatusEl.textContent = 'Lote cancelado.';
+        updateSelectionUi();
+        showToast('Download cancelado.');
+        return;
+      }
       const finalJob = await waitForBgJobCompletion(activeCompanionJobId);
       activeCompanionJobId = null;
 

@@ -23,7 +23,7 @@ export const ALLOWED_PRESETS = new Set([
 
 const RESERVED_WIN_NAMES_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 const SUBTITLE_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$/;
-const FORMAT_ID_RE = /^[a-zA-Z0-9._-]{1,40}$/;
+const FORMAT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/;
 const DRIVE_FOLDER_ID_RE = /^[a-zA-Z0-9_-]{0,128}$/;
 const WINGET_PKG_FILTER_RE = /yt-dlp|ffmpeg|gyan|btbn/i;
 

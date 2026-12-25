@@ -1,6 +1,7 @@
 // popup/popup.js
 import {
   buildSuggestedFilename,
+  sanitizeFilename,
   formatBytes,
   formatDuration,
   buildCliCommands,
@@ -757,7 +758,7 @@ function renderCompanionSetupCard(tabUrl) {
   const prereqCmds = {
     windows: 'winget install yt-dlp.yt-dlp Gyan.FFmpeg',
     macos: 'brew install yt-dlp ffmpeg',
-    linux: 'sudo apt install -y ffmpeg && python3 -m pip install -U yt-dlp'
+    linux: 'sudo apt install -y ffmpeg && pipx install yt-dlp'
   };
   const setupCmd = `node companion/setup.mjs install ${extId}`;
 
@@ -1023,7 +1024,7 @@ function renderCompanionPanel() {
         action: 'COMPANION_BATCH_DOWNLOAD',
         items: entries,
         preset: 'best',
-        subfolder: data.title || 'YouTube_Playlist',
+        subfolder: sanitizeFilename(data.title || 'YouTube_Playlist', 'tmp').replace(/\.tmp$/i, '') || 'YouTube_Playlist',
         destination: dest,
         title: data.title || 'Playlist do YouTube'
       });
