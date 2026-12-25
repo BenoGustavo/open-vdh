@@ -2120,12 +2120,12 @@ async function probeCurrentTabWithCompanion(tabUrl, { probeUrl = tabUrl, kind = 
 }
 
 async function maybeAutoProbeCurrentTab({ forceRefresh = false } = {}) {
-  if (viewScope !== 'current' || !isCompanionReady()) return;
+  if (viewScope !== 'current' || !isCompanionReady()) return false;
   const tabUrl = getActiveTabUrl();
   const parsed = parseYouTubeUrl(tabUrl);
-  if (!parsed.isYouTube) return;
-  if (parsed.kind === 'other') return;
-  if (parsed.kind === 'playlist' && (parsed.isPrivateList || parsed.isMix)) return;
+  if (!parsed.isYouTube) return false;
+  if (parsed.kind === 'other') return false;
+  if (parsed.kind === 'playlist' && (parsed.isPrivateList || parsed.isMix)) return false;
   const probeUrl = parsed.kind === 'playlist' ? parsed.playlistUrl : (parsed.canonicalUrl || tabUrl);
   const kind = parsed.kind === 'playlist' ? 'playlist' : 'video';
   if (
@@ -2134,9 +2134,10 @@ async function maybeAutoProbeCurrentTab({ forceRefresh = false } = {}) {
     companionProbeState.probeUrl === probeUrl &&
     (companionProbeState.loading || companionProbeState.data)
   ) {
-    return;
+    return false;
   }
   await probeCurrentTabWithCompanion(tabUrl, { probeUrl, kind, forceRefresh });
+  return true;
 }
 
 async function checkCompanion(showNotice = false) {
@@ -2166,8 +2167,8 @@ async function checkCompanion(showNotice = false) {
       showToast(companionInfo.ytdlp.installed ? 'Companion App conectado!' : 'Host conectado, mas yt-dlp não foi encontrado.');
     }
     if (isCompanionReady() && viewScope === 'current') {
-      await maybeAutoProbeCurrentTab();
-      return;
+      const startedProbe = await maybeAutoProbeCurrentTab();
+      if (startedProbe) return;
     }
   } else {
     companionStatusEl.textContent = 'Companion App: opcional (não instalado)';

@@ -1143,14 +1143,19 @@ async function runBatchDownload() {
     });
 
     if (!startRes.ok || !startRes.jobId) {
+      const errDetail = startRes.error || 'Erro ao iniciar Companion';
+      for (const it of companionQueue) {
+        itemStatusMap.set(it.id, { state: 'err', label: 'Erro', detail: errDetail });
+      }
+      renderResults();
+      showToast(startRes.error || 'Erro ao iniciar lote no Companion.');
       if (webQueue.length === 0) {
         batchRunning = false;
         btnBatchStop.classList.add('hidden');
         batchStatusEl.textContent = startRes.error || 'Falha ao iniciar lote no Companion.';
         updateSelectionUi();
+        return;
       }
-      showToast(startRes.error || 'Erro ao iniciar lote no Companion.');
-      if (webQueue.length === 0) return;
     } else {
       activeCompanionJobId = startRes.jobId;
       const finalJob = await waitForBgJobCompletion(activeCompanionJobId);
@@ -1187,6 +1192,9 @@ async function runBatchDownload() {
         }
         updateSelectionUi();
         return;
+      }
+      if (finalJob.status === 'error') {
+        showToast(finalJob.error || 'Falha no lote Companion; continuando itens web.');
       }
     }
   }
