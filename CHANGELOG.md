@@ -3,6 +3,20 @@
 Todas as mudanças notáveis do **OpenVDH** estão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] — 2026-12-25
+
+### Adicionado
+- **Companion App multiplataforma em Node.js 18+ (`companion/ytdlp.mjs`, `companion/host.mjs`, `companion/setup.mjs`)**: substitui os scripts PowerShell/CMD anteriores por um Native Messaging Host único para **Windows, macOS e Linux** (zero dependências externas), com CLI `node companion/setup.mjs install|uninstall` para Chrome, Edge, Brave e Chromium.
+- **OpenVDH Studio YouTube & Setup Card (`popup/`, `shared/youtube-utils.js`)**: cards dedicados para vídeos e Shorts do YouTube com seleção de resolução, áudio M4A/MP3, bloqueio seguro para transmissões `AO VIVO`, botão **Baixar via Companion** sob demanda para 1.000+ sites do `yt-dlp` e **Setup Card** interativo com o comando de instalação copiável.
+- **Legendas `.srt` em JS puro (`shared/subtitle-utils.js`)**: extração/conversão automática de legendas junto ao fluxo do Companion sem dependências externas.
+- **Playlists do YouTube no Explorador em Lote (`batch/`)**: seleção de itens e entrega organizada em pasta dedicada no PC ou no Google Drive, preservando o empacotamento em **`1 único .ZIP`** para lotes web comuns.
+- **Upload direto para o Google Drive a partir do Companion (`shared/gdrive-client.js`)**: envio resumível assíncrono em fatias diretas do disco para vídeos baixados via `yt-dlp`.
+- **Suíte de 30 testes Node.js (`tests/companion.test.mjs`)** e **17 casos no Chromium (`tests/test-runner.html`)** integrados ao GitHub Actions.
+
+### Corrigido
+- **Google Drive Resumable Upload (`HTTP 308` e `401`)**: retomada precisa do byte offset confirmado pelo `Range` header em respostas `308` e renovação automática de token em `401` durante uploads de disco.
+- **Hardening de segurança do Companion**: validação estrita de URLs/IDs, sanitização de caminhos e remoção do `shell` nos processos `yt-dlp`/`ffmpeg`.
+
 ## [3.0.0] — 2026-12-04
 
 ### Adicionado

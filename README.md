@@ -50,11 +50,12 @@ Interface redesenhada do zero com o **OpenVDH Studio Design System** (inspirado 
 
 ## ⚡ OpenVDH vs. Video DownloadHelper
 
-| Recurso | **OpenVDH v3.0** | Video DownloadHelper |
+| Recurso | **OpenVDH v3.1** | Video DownloadHelper |
 | :--- | :---: | :---: |
 | Licença & Código | **MIT · 100% Open Source** | Proprietário (Freemium) |
 | Marca d'água / Limite de downloads | **Nunca (ilimitado)** | Limite / Marca d'água sem licença |
 | Remux HLS `.ts` → `.mp4` e Mux Vídeo+Áudio direto no navegador | **✅ Nativo em JS puro** | ❌ Exige Companion App |
+| YouTube, Shorts, Playlists e **1.000+ sites** (`yt-dlp`) | **✅ Companion cross-platform (Node.js)** | ⚠️ Pago / Marca d'água |
 | Upload direto para o **Google Drive** (sem gravar no disco) | **✅ Nativo (OAuth + Resumable 4 MiB)** | ❌ Não possui |
 | Detectar mídia de **todas as abas abertas** no pop-up | **✅ Sim, com agrupamento e foco** | ⚠️ Apenas aba ativa |
 | Filtros avançados no pop-up (nome, formato, aba, tamanho) | **✅ Sim + ordenação natural** | ❌ Básico |
@@ -95,7 +96,7 @@ Interface redesenhada do zero com o **OpenVDH Studio Design System** (inspirado 
 
 ### Opção A — Baixar a Release pronta (Recomendada)
 
-1. Acesse a página de [**Releases**](https://github.com/BenoGustavo/open-vdh/releases/latest) e baixe **`open-vdh-v3.0.0.zip`**.
+1. Acesse a página de [**Releases**](https://github.com/BenoGustavo/open-vdh/releases/latest) e baixe **`open-vdh-v3.1.0.zip`**.
 2. Extraia o arquivo ZIP (ele criará uma pasta limpa `open-vdh/`).
 3. Abra `chrome://extensions` (ou `edge://extensions` / `brave://extensions`).
 4. Ative o **Modo do desenvolvedor** (*Developer mode*) no canto superior direito.
@@ -125,14 +126,32 @@ Depois carregue a pasta `open-vdh` via **Carregar sem compactação** em `chrome
 
 ---
 
-## 🧩 Companion App opcional (YouTube e 1.000+ sites)
+## 🧩 Companion App opcional (YouTube, Playlists & 1.000+ sites)
 
-A extensão funciona **100% sozinha** para a grande maioria dos sites. Caso queira delegar YouTube ou qualquer um dos 1.000+ sites suportados pelo `yt-dlp` com 1 clique:
+A extensão funciona **100% sozinha** para a grande maioria dos sites. Para baixar **vídeos do YouTube, Shorts, áudio M4A/MP3, legendas `.srt` em JS puro, playlists do YouTube em pastas organizadas (PC ou Google Drive)** — mantendo **`1 único .ZIP`** para lotes web comuns — e **1.000+ sites suportados pelo `yt-dlp`** sob demanda com progresso ao vivo, cancelamento e upload direto para o Google Drive, conecte o Companion App multiplataforma (**Windows, macOS e Linux**, requer apenas **Node.js 18+** sem `npm install`):
 
-```powershell
-winget install yt-dlp.yt-dlp
-winget install Gyan.FFmpeg
-.\companion\install-windows.ps1 -ExtensionId "<SEU_EXTENSION_ID>"
+**1. Instale `yt-dlp` e `ffmpeg`:**
+
+- **Windows:**
+  ```powershell
+  winget install yt-dlp.yt-dlp
+  winget install Gyan.FFmpeg
+  ```
+- **macOS:**
+  ```bash
+  brew install yt-dlp ffmpeg
+  ```
+- **Linux (Debian/Ubuntu):**
+  ```bash
+  sudo apt install ffmpeg pipx && pipx install yt-dlp
+  ```
+
+**2. Registre o Native Messaging Host (copie o ID em `chrome://extensions` ou direto pelo Setup Card no pop-up):**
+
+```bash
+node companion/setup.mjs install <SEU_EXTENSION_ID>
+# Para remover o registro depois:
+node companion/setup.mjs uninstall
 ```
 
 ---
@@ -192,9 +211,9 @@ flowchart LR
 
 ```text
 open-vdh/
-├── manifest.json                 # Manifest V3 (v3.0.0)
+├── manifest.json                 # Manifest V3 (v3.1.0)
 ├── background/
-│   └── service-worker.js         # Sniffer, multi-abas, anti-403, proxy same-origin e Drive OAuth
+│   └── service-worker.js         # Sniffer, multi-abas, anti-403, proxy same-origin, Companion e Drive OAuth
 ├── offscreen/
 │   ├── offscreen.html
 │   └── offscreen.js              # Motor invisível: HLS/DASH, MP4 verificado, 1-ZIP e upload Drive
@@ -202,11 +221,13 @@ open-vdh/
 │   ├── mse-hook.js               # Hook MAIN world: playlists Blob sintéticas + gravador MSE opt-in
 │   └── page-bridge.js            # Ponte ISOLATED: deep DOM/gallery scanner + mux MP4 de MSE
 ├── shared/
+│   ├── package.json              # Habilita Node ESM para módulos compartilhados
 │   ├── design-system.css         # OpenVDH Studio Design System (Obsidian Dark & Daylight Light)
 │   ├── theme.js                  # Controlador de tema sincronizado entre todas as páginas
 │   ├── media-utils.js            # Classificador de mídia/legendas, magic bytes, templates e CLI
+│   ├── youtube-utils.js          # Classificador de URLs do YouTube (vídeo, Shorts, live, playlist, Mix)
 │   ├── popup-filters.js          # Filtros (nome, formato, site, tamanho), ordenação natural e ZIP
-│   ├── gdrive-client.js          # OAuth 2.0 + Google Drive API v3 Resumable Chunked Upload (4 MiB)
+│   ├── gdrive-client.js          # OAuth 2.0 + Google Drive API v3 Resumable Upload (4 MiB / disk-slice)
 │   ├── zip-builder.js            # Construtor PKZIP/ZIP64 STORE em streaming com CRC-32 IEEE 802.3
 │   ├── page-crawler.js           # Extrator HTML/iframes/Base64/JSON/GoogleVideo + filtro anti-disfarce
 │   ├── hls-parser.js             # Parser RFC 8216 (HLS Master/Media, AES-128, ByteRange, fMP4)
@@ -216,15 +237,19 @@ open-vdh/
 │   ├── subtitle-utils.js         # Conversor WebVTT -> SRT e mesclagem de legendas HLS
 │   ├── dnr-rules.js              # Regras declarativeNetRequest (urlFilter/requestDomains)
 │   ├── settings.js               # Preferências persistentes do usuário
-│   └── companion-bridge.js       # Cliente Native Messaging para Companion App opcional
-├── popup/                        # Pop-up principal (Aba atual, Todas as abas, Filtros, Drive, MSE, Galeria)
-├── batch/                        # Explorador de múltiplas páginas & download em lote (1-ZIP / Drive)
+│   └── companion-bridge.js       # Cliente Native Messaging persistente sob demanda
+├── popup/                        # Pop-up principal (Aba atual, Todas as abas, YouTube/1000+ sites, Setup Card, Drive)
+├── batch/                        # Explorador de múltiplas páginas & lote (1-ZIP web, pastas para playlists, Drive)
 ├── downloader/                   # Downloader avançado HLS & DASH + motor DualTrackDownloadJob
-├── companion/                    # Companion App opcional em PowerShell (Windows) + instalador
+├── companion/
+│   ├── ytdlp.mjs                 # Wrapper yt-dlp/ffmpeg, extração, download e parser de progresso
+│   ├── host.mjs                  # Host Native Messaging stdio cross-platform (Windows/macOS/Linux)
+│   └── setup.mjs                 # Instalador/desinstalador CLI para Chrome, Edge, Brave e Chromium
 ├── docs/screenshots/             # Capturas oficiais da interface Studio
 ├── icons/                        # Ícones PNG (16, 48, 128)
 └── tests/
-    └── test-runner.html          # Suíte automatizada com 16 testes no Chromium real
+    ├── companion.test.mjs        # Suíte Node.js (30 testes) do Companion App e classificadores YouTube
+    └── test-runner.html          # Suíte automatizada com 17 testes no Chromium real
 ```
 
 </details>
@@ -233,14 +258,19 @@ open-vdh/
 
 ## 🧪 Testes automatizados
 
-O projeto conta com **16 suítes automatizadas** executadas em **Chromium real** (e verificadas automaticamente a cada push/PR no **GitHub Actions**), cobrindo:
+O projeto conta com **30 testes em Node.js** (`tests/companion.test.mjs`) e **17 suítes automatizadas** executadas em **Chromium real** (`tests/test-runner.html`), verificadas automaticamente a cada push/PR no **GitHub Actions**, cobrindo:
 
+- Host Native Messaging, instalador multiplataforma (`setup.mjs`), parser `yt-dlp`, validação de URLs/paths e classificador de URLs do YouTube (`shared/youtube-utils.js`)
 - Decodificação real `<video>` / `<audio>` de MP4s remuxados (`.ts` → `.mp4`) e mesclados (Vídeo + Áudio)
 - Parsers **HLS (RFC 8216)** e **MPEG-DASH (`.mpd`)** + descriptografia **AES-128** via Web Crypto API
 - Construtor **PKZIP / ZIP64** + CRC-32 IEEE 802.3 e detecção de magic bytes anti-HTML
 - Regras **DNR**, crawler de páginas, filtros com ordenação natural e cliente **Google Drive Resumable Upload**
 
-Para rodar localmente no Windows:
+Para rodar localmente:
+
+```bash
+node --test tests/companion.test.mjs
+```
 
 ```powershell
 & "C:\Program Files\Google\Chrome\Application\chrome.exe" `

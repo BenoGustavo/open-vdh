@@ -14,14 +14,18 @@ Contribuições são muito bem-vindas! O **OpenVDH** é 100% open-source (MIT), 
 
 ## Princípios do projeto
 
-- **Zero dependências externas & zero build step**: ES Modules puros prontos para rodar direto no navegador.
+- **Zero dependências externas & zero build step**: ES Modules puros prontos para rodar direto no navegador (com `shared/package.json` habilitando `"type": "module"` para execução compartilhada em Node.js).
 - **Privacidade em primeiro lugar**: zero telemetria, zero rastreamento e zero servidores intermediários.
 - **Compatibilidade Manifest V3**: respeitar os limites de Service Worker e Offscreen Document do Chromium.
 - **Design System unificado**: utilize sempre os tokens CSS de `shared/design-system.css` para garantir consistência entre os temas **Obsidian Dark** e **Studio Daylight**.
 
 ## Rodando os testes automatizados
 
-Abra `tests/test-runner.html` no Chrome com `--allow-file-access-from-files` (ou via Chrome headless):
+Execute a suíte Node.js do Companion App (`30/30 passed`) e abra `tests/test-runner.html` no Chrome com `--allow-file-access-from-files` (ou via Chrome headless):
+
+```bash
+node --test tests/companion.test.mjs
+```
 
 ```powershell
 & "C:\Program Files\Google\Chrome\Application\chrome.exe" `
@@ -30,7 +34,7 @@ Abra `tests/test-runner.html` no Chrome com `--allow-file-access-from-files` (ou
   "file:///$(Resolve-Path tests/test-runner.html)"
 ```
 
-Certifique-se de que todos os testes passam (`16/16 PASSED, 0 FAILED`) antes de abrir um Pull Request.
+Certifique-se de que todos os testes passam (`30/30` no Node.js e `17/17 PASSED, 0 FAILED` no Chromium) antes de abrir um Pull Request.
 
 ## Padrão de Commits
 
