@@ -794,6 +794,7 @@ async function executeDirectMediaJob(payload) {
   } = payload;
   const entry = makeJobEntry();
   activeJobs.set(jobId, entry);
+  let delegated = false;
 
   try {
     reportProgress(jobId, { status: 'downloading', phase: 'direct', percent: 0 });
@@ -817,6 +818,7 @@ async function executeDirectMediaJob(payload) {
     });
 
     if (res.redirectedToStream) {
+      delegated = true;
       activeJobs.delete(jobId);
       return executeStreamJob({
         ...payload,
@@ -862,9 +864,11 @@ async function executeDirectMediaJob(payload) {
     });
   } finally {
     for (const rid of entry.dnrRuleIds) await removeDnrRule(rid);
-    activeJobs.delete(jobId);
-    if (activeJobs.size === 0) {
-      sendToSw({ action: 'RELEASE_PAGE_PROXY_TABS' });
+    if (!delegated) {
+      activeJobs.delete(jobId);
+      if (activeJobs.size === 0) {
+        sendToSw({ action: 'RELEASE_PAGE_PROXY_TABS' });
+      }
     }
   }
 }
