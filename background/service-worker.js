@@ -137,7 +137,9 @@ function setCachedProbe(key, data) {
 
 const companionPendingPatches = new Map();
 const companionJobMeta = new Map();
+const companionPendingAckIds = new Set();
 const companionCancelledBeforeAck = new Set();
+let lastCompanionFfmpegInstalled = null;
 
 function combineRawCompanionPatches(prevPatch, nextPatch) {
   const merged = { ...prevPatch, ...nextPatch };
@@ -2624,12 +2626,18 @@ async function handleMessage(message, sender) {
             return { ok: false, error: 'Pausa não suportada no Companion.' };
           }
           if (!companionClient.cancelJob(jobId)) {
-            if (COMPANION_ACTIVE_STATUSES.has(target.status)) {
+            if (companionPendingAckIds.has(jobId)) {
               companionCancelledBeforeAck.add(jobId);
-              const pending = clearPendingCompanionPatch(jobId);
-              companionJobMeta.delete(jobId);
-              await applyCompanionPatchNow(jobId, { ...(pending || {}), status: 'cancelled' });
             }
+            const pending = clearPendingCompanionPatch(jobId);
+            await enqueueBgDownloadsUpdate(async () => {
+              const latest = await readBgDownloads();
+              const idx = latest.findIndex((j) => j.jobId === jobId);
+              if (idx < 0 || !COMPANION_ACTIVE_STATUSES.has(latest[idx].status)) return;
+              companionJobMeta.delete(jobId);
+              latest[idx] = mergeCompanionJobPatch(latest[idx], { ...(pending || {}), status: 'cancelled' });
+              await writeBgDownloads(latest);
+            });
           }
           return { ok: true };
         }
@@ -3071,8 +3079,15 @@ async function handleMessage(message, sender) {
     case 'SAVE_SETTINGS':
       return { ok: true, settings: await saveSettings(message.settings || {}) };
 
-    case 'COMPANION_PING':
-      return companionClient.ping();
+    case 'COMPANION_PING': {
+      const res = await companionClient.ping();
+      const nextFfmpeg = Boolean(res?.ffmpeg?.installed);
+      if (lastCompanionFfmpegInstalled !== null && lastCompanionFfmpegInstalled !== nextFfmpeg) {
+        companionProbeCache.clear();
+      }
+      lastCompanionFfmpegInstalled = nextFfmpeg;
+      return res;
+    }
 
     case 'COMPANION_PROBE': {
       const url = String(message.url || '').trim();
@@ -3167,6 +3182,7 @@ async function handleMessage(message, sender) {
       companionJobMeta.set(jobId, { status: 'analyzing', phase: 'analyzing' });
 
       let ack;
+      companionPendingAckIds.add(jobId);
       try {
         ack = await companionClient.startDownload({
           jobId,
@@ -3181,6 +3197,7 @@ async function handleMessage(message, sender) {
           ...(drive ? { drive } : {})
         });
       } finally {
+        companionPendingAckIds.delete(jobId);
         if (companionCancelledBeforeAck.delete(jobId) && ack?.ok) {
           companionClient.cancelJob(jobId);
         }
@@ -3258,6 +3275,7 @@ async function handleMessage(message, sender) {
       companionJobMeta.set(jobId, { status: 'analyzing', phase: 'batch_individual' });
 
       let ack;
+      companionPendingAckIds.add(jobId);
       try {
         ack = await companionClient.startBatchDownload({
           jobId,
@@ -3268,6 +3286,7 @@ async function handleMessage(message, sender) {
           ...(drive ? { drive } : {})
         });
       } finally {
+        companionPendingAckIds.delete(jobId);
         if (companionCancelledBeforeAck.delete(jobId) && ack?.ok) {
           companionClient.cancelJob(jobId);
         }

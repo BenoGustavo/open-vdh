@@ -213,7 +213,8 @@ export async function deliverLocalFile({
   subfolder = '',
   filenameLeaf,
   ext = '',
-  renameFn = fsp.rename
+  linkFn = fsp.link,
+  renameFn = null
 }) {
   const safeSub = sanitizeSubfolderName(subfolder);
   const targetDir = safeSub
@@ -228,17 +229,31 @@ export async function deliverLocalFile({
   const maxLeaf = Math.max(10, 100 - safeExt.length);
   const safeLeaf = sanitizeFilenameLeaf(filenameLeaf, maxLeaf);
 
+  const atomicMove = async (src, dest) => {
+    if (typeof renameFn === 'function') {
+      if (await fileExists(dest)) {
+        const e = new Error('Destination exists');
+        e.code = 'EEXIST';
+        throw e;
+      }
+      await renameFn(src, dest);
+      return;
+    }
+    await linkFn(src, dest);
+    await fsp.unlink(src);
+  };
+
   for (let n = 1; n < 10_000; n++) {
     const suffix = n === 1 ? '' : ` (${n})`;
     const candidateName = `${sanitizeFilenameLeaf(safeLeaf, Math.max(1, maxLeaf - suffix.length))}${suffix}${safeExt}`;
     const destPath = assertSafeDestinationPath(downloadsDir, path.join(targetDir, candidateName));
-    if (await fileExists(destPath)) continue;
 
     try {
-      await renameFn(srcPath, destPath);
+      await atomicMove(srcPath, destPath);
       return destPath;
     } catch (err) {
-      if (err?.code === 'EXDEV') {
+      if (err?.code === 'EEXIST') continue;
+      if (err?.code === 'EXDEV' || err?.code === 'EPERM' || err?.code === 'ENOTSUP') {
         try {
           await fsp.copyFile(srcPath, destPath, fs.constants.COPYFILE_EXCL);
         } catch (copyErr) {
@@ -248,7 +263,6 @@ export async function deliverLocalFile({
         await fsp.unlink(srcPath);
         return destPath;
       }
-      if (err?.code === 'EEXIST') continue;
       throw err;
     }
   }
@@ -438,7 +452,8 @@ export function startNativeHost({
   downloadsDir = null,
   idleTimeoutMs = 60_000,
   uploadBaseUrl = undefined,
-  tokenRefreshTimeoutMs = 20_000
+  tokenRefreshTimeoutMs = 20_000,
+  exitFn = process.exit
 } = {}) {
   const writer = createNativeWriter(stdout);
   const activeJobs = new Map();
@@ -629,7 +644,7 @@ export function startNativeHost({
   };
 
   const handlePing = async (msg) => {
-    const binaries = await detectBinariesImpl();
+    const binaries = await detectBinariesImpl({ refresh: true });
     const resolvedDir = await resolveDownloadsDir(binaries);
     await sendResponse(msg.reqId, {
       ok: true,
@@ -1377,7 +1392,7 @@ export function startNativeHost({
       new Promise((resolve) => setTimeout(resolve, 4000))
     ]);
     await writer.flush();
-    process.exit(0);
+    exitFn(0);
   };
 
   const reader = createNativeReader(stdin, handleMessage, (err) => {

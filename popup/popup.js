@@ -864,7 +864,7 @@ function renderCompanionSetupCard(tabUrl) {
   testBtn.addEventListener('click', async () => {
     testBtn.disabled = true;
     testBtn.textContent = 'Testando...';
-    await checkCompanion(true);
+    await checkCompanion(true, { autoProbe: false });
     if (isCompanionReady()) {
       await maybeAutoProbeCurrentTab({ forceRefresh: true });
     }
@@ -998,7 +998,7 @@ function renderCompanionPanel() {
       meta.className = 'cmp-media-meta';
       const parts = [];
       if (data.uploader) parts.push(data.uploader);
-      if (data.truncated) parts.push(`Exibindo os primeiros ${entries.length} de ${totalCount} vídeos`);
+      if (data.truncated) parts.push(`Exibindo os primeiros ${entries.length} vídeos (playlist maior)`);
       meta.textContent = parts.join(' · ');
       companionPanelEl.appendChild(meta);
     }
@@ -2141,7 +2141,7 @@ async function maybeAutoProbeCurrentTab({ forceRefresh = false } = {}) {
   return true;
 }
 
-async function checkCompanion(showNotice = false) {
+async function checkCompanion(showNotice = false, { autoProbe = true } = {}) {
   companionStatusEl.textContent = 'Companion App: verificando...';
   const res = await sendMessage({ action: 'COMPANION_PING' });
   companionChecked = true;
@@ -2167,7 +2167,7 @@ async function checkCompanion(showNotice = false) {
     if (showNotice) {
       showToast(companionInfo.ytdlp.installed ? 'Companion App conectado!' : 'Host conectado, mas yt-dlp não foi encontrado.');
     }
-    if (isCompanionReady() && viewScope === 'current') {
+    if (autoProbe && isCompanionReady() && viewScope === 'current') {
       const startedProbe = await maybeAutoProbeCurrentTab();
       if (startedProbe) return;
     }
@@ -2783,12 +2783,14 @@ async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeTab = tab || null;
 
-  // Instant cached load of active tab, all-open-tabs count, Google Drive & Companion status
+  // Run Companion ping/probe in parallel without blocking DOM/gallery scan
+  checkCompanion(false);
+
+  // Instant cached load of active tab, all-open-tabs count, and Google Drive status
   await Promise.all([
     loadTabMedia(false),
     loadAllTabsMedia({ deepScan: false }),
-    refreshGdriveStatus(),
-    checkCompanion(false)
+    refreshGdriveStatus()
   ]);
 
   // Background deep scan for the active scope

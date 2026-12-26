@@ -557,6 +557,23 @@ export function normalizeProbeJson(raw, { hasFfmpeg = false } = {}) {
     });
   }
 
+  if (!isLive && formats.length > 0 && !presets.some((p) => p.kind === 'video')) {
+    presets.unshift({
+      id: 'best',
+      kind: 'video',
+      label: 'Melhor qualidade',
+      badge: 'BEST',
+      height: null,
+      fps: null,
+      codec: '',
+      ext: 'mp4',
+      sizeBytes: null,
+      requiresFfmpeg: false,
+      available: true,
+      formatId: ''
+    });
+  }
+
   const thumb = safeHttpUrlOrEmpty(obj.thumbnail) ||
     (Array.isArray(obj.thumbnails)
       ? [...obj.thumbnails].reverse().map((t) => safeHttpUrlOrEmpty(t?.url)).find(Boolean) || ''
@@ -684,7 +701,7 @@ export function buildDownloadArgs({ url, preset, formatId = '', outDir, binaries
     '--no-playlist',
     '--newline',
     '--match-filter',
-    '!is_live & live_status!=is_upcoming',
+    '!is_live & live_status!=?is_upcoming',
     '--progress-template',
     'download:OVDH_PROG|%(info.vcodec)s|%(info.acodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate|NA)s|%(progress.speed|NA)s|%(progress.eta|NA)s|%(progress.status)s',
     '--progress-template',

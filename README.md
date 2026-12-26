@@ -248,7 +248,7 @@ open-vdh/
 ├── docs/screenshots/             # Capturas oficiais da interface Studio
 ├── icons/                        # Ícones PNG (16, 48, 128)
 └── tests/
-    ├── companion.test.mjs        # Suíte Node.js (30 testes) do Companion App e classificadores YouTube
+    ├── companion.test.mjs        # Suíte Node.js (31 testes) do Companion App e classificadores YouTube
     └── test-runner.html          # Suíte automatizada com 17 testes no Chromium real
 ```
 
@@ -258,7 +258,7 @@ open-vdh/
 
 ## 🧪 Testes automatizados
 
-O projeto conta com **30 testes em Node.js** (`tests/companion.test.mjs`) e **17 suítes automatizadas** executadas em **Chromium real** (`tests/test-runner.html`), verificadas automaticamente a cada push/PR no **GitHub Actions**, cobrindo:
+O projeto conta com **31 testes em Node.js** (`tests/companion.test.mjs`) e **17 suítes automatizadas** executadas em **Chromium real** (`tests/test-runner.html`), verificadas automaticamente a cada push/PR no **GitHub Actions**, cobrindo:
 
 - Host Native Messaging, instalador multiplataforma (`setup.mjs`), parser `yt-dlp`, validação de URLs/paths e classificador de URLs do YouTube (`shared/youtube-utils.js`)
 - Decodificação real `<video>` / `<audio>` de MP4s remuxados (`.ts` → `.mp4`) e mesclados (Vídeo + Áudio)

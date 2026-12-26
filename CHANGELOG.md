@@ -11,7 +11,7 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [S
 - **Legendas `.srt` em JS puro (`shared/subtitle-utils.js`)**: extração/conversão automática de legendas junto ao fluxo do Companion sem dependências externas.
 - **Playlists do YouTube no Explorador em Lote (`batch/`)**: seleção de itens e entrega organizada em pasta dedicada no PC ou no Google Drive, preservando o empacotamento em **`1 único .ZIP`** para lotes web comuns.
 - **Upload direto para o Google Drive a partir do Companion (`shared/gdrive-client.js`)**: envio resumível assíncrono em fatias diretas do disco para vídeos baixados via `yt-dlp`.
-- **Suíte de 30 testes Node.js (`tests/companion.test.mjs`)** e **17 casos no Chromium (`tests/test-runner.html`)** integrados ao GitHub Actions.
+- **Suíte de 31 testes Node.js (`tests/companion.test.mjs`)** e **17 casos no Chromium (`tests/test-runner.html`)** integrados ao GitHub Actions.
 
 ### Corrigido
 - **Google Drive Resumable Upload (`HTTP 308` e `401`)**: retomada precisa do byte offset confirmado pelo `Range` header em respostas `308` e renovação automática de token em `401` durante uploads de disco.

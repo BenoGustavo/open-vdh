@@ -410,7 +410,7 @@ async function scanWithCompanion(url) {
       title: data.title || 'Playlist YouTube',
       count: added,
       videoCount: added,
-      method: data.truncated ? `Companion (${entries.length}/${data.totalCount})` : 'Companion (Playlist)',
+      method: data.truncated ? `Companion (${entries.length}+)` : 'Companion (Playlist)',
       error: added === 0 ? 'Nenhum vídeo disponível nesta playlist.' : ''
     };
   }

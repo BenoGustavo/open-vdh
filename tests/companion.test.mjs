@@ -709,7 +709,8 @@ import {
   encodeNativeMessage,
   createNativeReader,
   createNativeWriter,
-  deliverLocalFile
+  deliverLocalFile,
+  startNativeHost
 } from '../companion/host.mjs';
 import {
   HOST_NAME,
@@ -1038,9 +1039,18 @@ test('ytdlp: arg builders include required safety flags, -S res:H, ffmpeg-locati
   for (const flag of ['--no-simulate', '--progress', '--no-colors', '--ignore-config', '--no-playlist', '--ffmpeg-location', '--js-runtimes']) {
     assert.ok(dlArgs.includes(flag), `missing ${flag}`);
   }
-  assert.equal(dlArgs[dlArgs.indexOf('--match-filter') + 1], '!is_live & live_status!=is_upcoming');
+  assert.equal(dlArgs[dlArgs.indexOf('--match-filter') + 1], '!is_live & live_status!=?is_upcoming');
   assert.ok(dlArgs[dlArgs.indexOf('-S') + 1].includes('res:1080'));
   assert.equal(dlArgs[dlArgs.indexOf('--') + 1], url);
+
+  // Fallback 'best' preset when non-YouTube extractor omits vcodec or is < 320p
+  const unknownCodecNorm = normalizeProbeJson({
+    title: 'Clip X',
+    formats: [{ format_id: 'hls-0', ext: 'mp4', width: 240, height: 180 }]
+  }, { hasFfmpeg: false });
+  assert.equal(unknownCodecNorm.presets.length, 1);
+  assert.equal(unknownCodecNorm.presets[0].id, 'best');
+  assert.equal(unknownCodecNorm.presets[0].available, true);
 
   assert.throws(() => buildDownloadArgs({
     url,
@@ -1163,6 +1173,19 @@ test('host: deliverLocalFile handles (2) collisions and EXDEV copyFile+unlink fa
   assert.equal(path.basename(p2), 'Video (2).mp4');
   assert.equal(await fsp.readFile(p2, 'utf8'), 'second');
   await assert.rejects(fsp.access(src2), 'source must be unlinked after EXDEV copy');
+
+  // Concurrent same-title deliveries never overwrite each other (atomic link + unlink)
+  const srcA = path.join(root, 'srcA.mp4');
+  const srcB = path.join(root, 'srcB.mp4');
+  await fsp.writeFile(srcA, 'payloadA');
+  await fsp.writeFile(srcB, 'payloadB');
+  const [pA, pB] = await Promise.all([
+    deliverLocalFile({ srcPath: srcA, downloadsDir: dlDir, subfolder: 'Race', filenameLeaf: 'Same', ext: '.mp4' }),
+    deliverLocalFile({ srcPath: srcB, downloadsDir: dlDir, subfolder: 'Race', filenameLeaf: 'Same', ext: '.mp4' })
+  ]);
+  assert.notEqual(pA, pB);
+  const contents = [await fsp.readFile(pA, 'utf8'), await fsp.readFile(pB, 'utf8')].sort();
+  assert.deepEqual(contents, ['payloadA', 'payloadB']);
 });
 
 // ---------------------------------------------------------------------------
@@ -1820,4 +1843,45 @@ test('companion-bridge: same-turn response(ok) + terminal job_progress does not 
 
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(activePort.disconnected, true, 'idleTimeoutMs must still auto-disconnect after same-turn completion');
+});
+
+test('host: ping passes { refresh: true } to detectBinariesImpl so newly installed tools are detected immediately', async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const collector = attachFrameCollector(stdout);
+  const refreshArgs = [];
+  let ytdlpReady = false;
+
+  const host = startNativeHost({
+    stdin,
+    stdout,
+    idleTimeoutMs: 60_000,
+    downloadsDir: os.tmpdir(),
+    exitFn: () => {},
+    detectBinariesImpl: (opts) => {
+      refreshArgs.push(Boolean(opts?.refresh));
+      return {
+        platform: process.platform,
+        nodePath: process.execPath,
+        nodeVersion: process.version,
+        downloadsDir: os.tmpdir(),
+        ytdlp: { installed: ytdlpReady, path: ytdlpReady ? '/usr/bin/yt-dlp' : null, version: ytdlpReady ? '2026.12' : '', supportsJsRuntimes: false },
+        ffmpeg: { installed: ytdlpReady, path: ytdlpReady ? '/usr/bin/ffmpeg' : null, version: ytdlpReady ? '7.1' : '' }
+      };
+    }
+  });
+
+  writeNativeFrame(stdin, { action: 'ping', reqId: 'p1' });
+  const r1 = await collector.waitFor((m) => m.reqId === 'p1');
+  assert.equal(r1.ytdlp.installed, false);
+
+  ytdlpReady = true;
+  writeNativeFrame(stdin, { action: 'ping', reqId: 'p2' });
+  const r2 = await collector.waitFor((m) => m.reqId === 'p2');
+  assert.equal(r2.ytdlp.installed, true);
+  assert.equal(r2.ffmpeg.installed, true);
+  assert.deepEqual(refreshArgs, [true, true]);
+
+  collector.reader.detach();
+  await host.shutdown('test');
 });
