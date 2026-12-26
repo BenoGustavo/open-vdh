@@ -2084,9 +2084,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+const CONTENT_SCRIPT_ALLOWED_ACTIONS = new Set([
+  'RECORD_SYNTHETIC_MANIFEST',
+  'UPDATE_MSE_STATS'
+]);
+
 async function handleMessage(message, sender) {
   if (!message || !message.action) {
     return { ok: false, error: 'Ação inválida' };
+  }
+
+  if (sender?.id && sender.id !== chrome.runtime.id) {
+    return { ok: false, error: 'Origem não autorizada.' };
+  }
+  const extPrefix = chrome.runtime.getURL('');
+  const isExtensionPage =
+    (typeof sender?.url === 'string' && sender.url.startsWith(extPrefix)) ||
+    (typeof sender?.origin === 'string' && sender.origin === extPrefix.slice(0, -1));
+  if (!isExtensionPage && (!sender?.tab || !CONTENT_SCRIPT_ALLOWED_ACTIONS.has(message.action))) {
+    return { ok: false, error: 'Ação não permitida a partir de páginas web.' };
   }
 
   switch (message.action) {
