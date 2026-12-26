@@ -572,6 +572,9 @@ export function startNativeHost({
       let stderrTail = '';
       let stdoutTail = '';
       const stdoutChunks = [];
+      let stdoutBytes = 0;
+      const MAX_PROBE_STDOUT_BYTES = 16 * 1024 * 1024;
+      let stdoutOverflow = false;
       let timedOut = false;
       let timer = null;
 
@@ -595,8 +598,16 @@ export function startNativeHost({
         if (onStdoutLine) {
           stdoutTail = appendTail(stdoutTail, stdoutTailDecoder.write(buf));
           outPump.push(buf);
-        } else {
-          stdoutChunks.push(buf);
+        } else if (!stdoutOverflow) {
+          stdoutBytes += buf.byteLength;
+          if (stdoutBytes > MAX_PROBE_STDOUT_BYTES) {
+            stdoutOverflow = true;
+            stdoutChunks.length = 0;
+            stderrTail = appendTail(stderrTail, 'Saída JSON do yt-dlp excedeu o limite de 16 MB.');
+            killProcessTree(child).catch(() => {});
+          } else {
+            stdoutChunks.push(buf);
+          }
         }
       });
 
@@ -1231,13 +1242,31 @@ export function startNativeHost({
               filename: finalFilename,
               itemStatePatch: { [item.id]: { state: 'active', label: 'Enviando ao Drive...' } }
             });
+            let lastBatchUploadEmit = 0;
             await uploadFileToDrive({
               filePath: uploadPath,
               filename: finalFilename,
               job,
               tokenState,
               subfolder,
-              onProgress: () => {}
+              onProgress: (p) => {
+                const now = Date.now();
+                if (now - lastBatchUploadEmit < 300 && (p.percent || 0) < 100) return;
+                lastBatchUploadEmit = now;
+                sendProgress(jobId, {
+                  status: 'uploading',
+                  phase: 'batch_individual',
+                  completed: i,
+                  total,
+                  okCount,
+                  failed,
+                  percent: Math.min(99, Math.round(((i + (p.percent || 0) / 100) / total) * 100)),
+                  speedBps: p.speedBps || 0,
+                  etaSeconds: p.etaSeconds ?? null,
+                  filename: finalFilename,
+                  itemStatePatch: { [item.id]: { state: 'active', label: `☁️ ${p.percent || 0}%` } }
+                });
+              }
             });
           }
 

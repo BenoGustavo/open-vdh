@@ -1141,7 +1141,14 @@ async function executeBatchZipJob(payload) {
 
       if (dlRes.redirectedToStream) {
         const streamRes = await downloadStreamToBlob({
-          item: { ...item, url: dlRes.streamUrl, type: dlRes.streamType },
+          item: {
+            ...item,
+            url: dlRes.streamUrl,
+            type: dlRes.streamType,
+            referer: probe.winningHeaders?.referer || item.referer || '',
+            origin: probe.winningHeaders?.origin || item.origin || '',
+            authorization: probe.winningHeaders?.authorization || item.authorization || ''
+          },
           settings,
           preferredQuality,
           entry

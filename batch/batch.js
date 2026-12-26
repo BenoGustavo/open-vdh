@@ -1062,7 +1062,7 @@ async function downloadSingleBatchItem(item) {
     jobToItemId.set(res.jobId, item.id);
     const finalJob = await waitForBgJobCompletion(res.jobId);
     if (finalJob.status === 'completed') {
-      itemStatusMap.set(item.id, { state: 'done', label: 'Concluído ✓' });
+      itemStatusMap.set(item.id, { state: 'done', label: finalJob.driveFileId ? 'No Drive ✓' : 'Concluído ✓' });
       renderResults();
       return true;
     }
@@ -1477,25 +1477,23 @@ btnBatchStop.addEventListener('click', () => {
   }
 });
 
-btnCopyUrls.addEventListener('click', async () => {
+btnCopyUrls.addEventListener('click', () => {
   const chosen = allItems.filter((i) => selectedIds.has(i.id));
   if (chosen.length === 0) {
     showToast('Nenhum item selecionado.');
     return;
   }
-  await navigator.clipboard.writeText(chosen.map((i) => i.url).join('\n'));
-  showToast(`${chosen.length} URLs copiadas!`);
+  copyText(chosen.map((i) => i.url).join('\n'), `${chosen.length} URLs`);
 });
 
-btnCopyYtdlp.addEventListener('click', async () => {
+btnCopyYtdlp.addEventListener('click', () => {
   const chosen = allItems.filter((i) => selectedIds.has(i.id));
   if (chosen.length === 0) {
     showToast('Nenhum item selecionado.');
     return;
   }
   const cmds = chosen.map((i) => buildCliCommands(i).ytdlp).join('\n');
-  await navigator.clipboard.writeText(cmds);
-  showToast(`${chosen.length} comandos yt-dlp copiados!`);
+  copyText(cmds, `${chosen.length} comandos yt-dlp`);
 });
 
 // Check SW freshness & Google Drive status on open, and auto-scan ?companionUrl=...

@@ -834,7 +834,9 @@ async function init() {
       currentSourceTabId = job.tabId ?? -1;
       currentSourceFrameId = job.frameId ?? 0;
       currentSyntheticKey = job.syntheticKey || '';
-      await chrome.storage.session.remove(key);
+      if (job.autoStart) {
+        await chrome.storage.session.set({ [key]: { ...job, autoStart: false } });
+      }
       updateCliButtons();
 
       const ok = await analyzeStream({
