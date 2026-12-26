@@ -858,14 +858,21 @@ function renderResults() {
       const sub = document.createElement('div');
       sub.className = 'item-sub';
 
-      const pageLink = document.createElement('a');
-      pageLink.href = item.pageUrl;
-      pageLink.target = '_blank';
-      pageLink.rel = 'noopener noreferrer';
-      pageLink.textContent = isCompanion
+      const pageLabel = isCompanion
         ? (item.playlistTitle || item.uploader || getHostname(item.pageUrl))
         : (item.pageTitle || getHostname(item.pageUrl));
-      sub.appendChild(pageLink);
+      if (/^https?:\/\//i.test(item.pageUrl || '')) {
+        const pageLink = document.createElement('a');
+        pageLink.href = item.pageUrl;
+        pageLink.target = '_blank';
+        pageLink.rel = 'noopener noreferrer';
+        pageLink.textContent = pageLabel;
+        sub.appendChild(pageLink);
+      } else {
+        const pageSpan = document.createElement('span');
+        pageSpan.textContent = pageLabel;
+        sub.appendChild(pageSpan);
+      }
 
       if (isCompanion && item.duration) {
         const d = document.createElement('span');

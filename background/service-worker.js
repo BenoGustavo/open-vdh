@@ -2295,12 +2295,20 @@ async function handleMessage(message, sender) {
       await enqueueTabUpdate(tabId, async () => {
         const state = await readTabState(tabId);
         const incoming = message.stats || {};
+        const senderFrameId = sender.frameId ?? 0;
         const incomingBytes = (incoming.videoBytes || 0) + (incoming.audioBytes || 0);
         const prevBytes = (state.mseStats?.videoBytes || 0) + (state.mseStats?.audioBytes || 0);
+        if (incomingBytes === 0 && prevBytes > 0 && state.mseFrameId !== undefined && senderFrameId !== state.mseFrameId) {
+          if (Boolean(incoming.enabled) !== Boolean(state.mseStats?.enabled)) {
+            state.mseStats = { ...state.mseStats, enabled: Boolean(incoming.enabled) };
+            await writeTabState(tabId, state);
+          }
+          return;
+        }
         if (incomingBytes > 0 || prevBytes === 0 || incoming.enabled !== state.mseStats?.enabled) {
           state.mseStats = incoming;
           if (incomingBytes > 0 || state.mseFrameId === undefined) {
-            state.mseFrameId = sender.frameId ?? 0;
+            state.mseFrameId = senderFrameId;
           }
           await writeTabState(tabId, state);
         }

@@ -435,11 +435,15 @@ export async function ensureDriveFolderPath({
 }
 
 function normalizeUploadedFile(fileData, leafName, totalBytes) {
+  const safeLink =
+    typeof fileData.webViewLink === 'string' && /^https?:\/\//i.test(fileData.webViewLink)
+      ? fileData.webViewLink
+      : `https://drive.google.com/file/d/${encodeURIComponent(fileData.id)}/view`;
   return {
     id: fileData.id,
     name: fileData.name || leafName,
     size: Number(fileData.size) || totalBytes,
-    webViewLink: fileData.webViewLink || `https://drive.google.com/file/d/${fileData.id}/view`
+    webViewLink: safeLink
   };
 }
 

@@ -336,7 +336,7 @@ function renderBgDownloads() {
       });
       btns.appendChild(cancelBtn);
     } else {
-      if (isDone && job.driveWebViewLink) {
+      if (isDone && /^https?:\/\//i.test(job.driveWebViewLink || '')) {
         const driveLink = document.createElement('a');
         driveLink.className = 'bg-drive-link';
         driveLink.href = job.driveWebViewLink;
@@ -1758,12 +1758,12 @@ function updatePopupBatchBar(filteredItems) {
   const isCloud = dest === 'gdrive' || dest === 'both';
   const iconHtml = isCloud ? ICON_CLOUD : ICON_DL;
   btnPopupBatchDownload.classList.toggle('drive-btn', isCloud);
-  if (packAsZip) {
-    const label = fmtPart ? `Baixar ${selCount}${fmtPart} (ZIP)` : `Baixar 1 ZIP (${selCount})`;
-    btnPopupBatchDownload.innerHTML = `${iconHtml}<span>${label}</span>`;
-  } else {
-    btnPopupBatchDownload.innerHTML = `${iconHtml}<span>Baixar ${selCount}${fmtPart}</span>`;
-  }
+  btnPopupBatchDownload.innerHTML = iconHtml;
+  const labelSpan = document.createElement('span');
+  labelSpan.textContent = packAsZip
+    ? (fmtPart ? `Baixar ${selCount}${fmtPart} (ZIP)` : `Baixar 1 ZIP (${selCount})`)
+    : `Baixar ${selCount}${fmtPart}`;
+  btnPopupBatchDownload.appendChild(labelSpan);
   btnPopupBatchDownload.disabled = selCount === 0;
 }
 
@@ -2030,7 +2030,7 @@ function syncGdriveUi() {
   gdriveAccountRowEl.classList.toggle('hidden', !gdriveStatus.connected);
   if (gdriveStatus.connected) {
     gdriveAccountEmailEl.textContent = gdriveStatus.email || 'Conta Google conectada';
-    if (gdriveStatus.folderUrl) {
+    if (/^https?:\/\//i.test(gdriveStatus.folderUrl || '')) {
       gdriveFolderLinkEl.href = gdriveStatus.folderUrl;
       gdriveFolderLinkEl.classList.remove('hidden');
     } else {
