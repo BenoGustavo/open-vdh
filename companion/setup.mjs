@@ -137,7 +137,7 @@ function readJsonIfExists(filePath) {
   }
 }
 
-function install(extensionId, { replace = false } = {}) {
+async function install(extensionId, { replace = false } = {}) {
   const validId = validateExtensionId(extensionId);
   const companionDir = path.dirname(fileURLToPath(import.meta.url));
   const hostPath = path.join(companionDir, 'host.mjs');
@@ -178,7 +178,7 @@ function install(extensionId, { replace = false } = {}) {
   if (platform === 'linux') {
     checkLinuxSandboxNotice(homeDir);
   }
-  const bins = detectBinaries({ refresh: true });
+  const bins = await detectBinaries({ refresh: true });
   console.log(`yt-dlp: ${bins.ytdlp.installed ? bins.ytdlp.version || 'OK' : 'NÃO ENCONTRADO'}`);
   console.log(`ffmpeg: ${bins.ffmpeg.installed ? bins.ffmpeg.version || 'OK' : 'NÃO ENCONTRADO'}`);
   printMissingBinaryHints(platform, bins);
@@ -219,7 +219,7 @@ if (isMainModule(import.meta.url)) {
       const replace = args.includes('--replace');
       const id = args.slice(1).find((a) => !a.startsWith('--'));
       if (!id) throw new Error('Uso: node companion/setup.mjs install <EXTENSION_ID> [--replace]');
-      install(id, { replace });
+      await install(id, { replace });
     } else if (cmd === 'uninstall') {
       uninstall();
     } else {

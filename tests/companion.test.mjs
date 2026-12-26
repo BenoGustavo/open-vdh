@@ -1970,3 +1970,30 @@ test('host: shutdown kills in-flight probe subprocesses cleanly', async () => {
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(probeKilled, true, 'shutdown must kill active probe child processes');
 });
+
+test('ytdlp: detectBinaries is async and duration null/empty stays null instead of 0', async () => {
+  const probe = normalizeProbeJson({ title: 'Live', is_live: true, duration: null, formats: [] });
+  assert.equal(probe.duration, null, 'normalizeProbeJson preserves duration: null');
+
+  const pl = normalizePlaylistJson({
+    title: 'Mix',
+    entries: [
+      { id: 'dQw4w9WgXcQ', title: 'Unknown Dur', duration: null },
+      { id: 'abcDEF12345', title: 'Empty Dur', duration: '' },
+      { id: 'xyzXYZ67890', title: 'Zero Dur', duration: 0 }
+    ]
+  });
+  assert.equal(pl.entries[0].duration, null);
+  assert.equal(pl.entries[1].duration, null);
+  assert.equal(pl.entries[2].duration, 0);
+
+  const pending = detectBinaries({
+    platform: 'linux',
+    env: { PATH: '' },
+    homeDir: os.tmpdir(),
+    execRunner: async () => ''
+  });
+  assert.equal(typeof pending?.then, 'function', 'detectBinaries returns a Promise');
+  const bins = await pending;
+  assert.equal(bins.ytdlp.installed, false);
+});

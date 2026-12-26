@@ -587,11 +587,13 @@ export function startNativeHost({
       const errPump = createLinePump((line) => {
         if (onStderrLine) onStderrLine(line);
       });
+      const stdoutTailDecoder = new StringDecoder('utf8');
+      const stderrTailDecoder = new StringDecoder('utf8');
 
       child.stdout?.on('data', (chunk) => {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (onStdoutLine) {
-          stdoutTail = appendTail(stdoutTail, buf.toString('utf8'));
+          stdoutTail = appendTail(stdoutTail, stdoutTailDecoder.write(buf));
           outPump.push(buf);
         } else {
           stdoutChunks.push(buf);
@@ -600,7 +602,7 @@ export function startNativeHost({
 
       child.stderr?.on('data', (chunk) => {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        stderrTail = appendTail(stderrTail, buf.toString('utf8'));
+        stderrTail = appendTail(stderrTail, stderrTailDecoder.write(buf));
         errPump.push(buf);
       });
 
@@ -608,6 +610,8 @@ export function startNativeHost({
         if (timer) clearTimeout(timer);
         if (job && job.child === child) job.child = null;
         activeProbeChildren.delete(child);
+        if (onStdoutLine) stdoutTail = appendTail(stdoutTail, stdoutTailDecoder.end());
+        stderrTail = appendTail(stderrTail, stderrTailDecoder.end());
         if (outPump) outPump.end();
         errPump.end();
         resolve({

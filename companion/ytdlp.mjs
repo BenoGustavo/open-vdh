@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scrubSensitiveTokens } from '../shared/gdrive-client.js';
 
@@ -159,22 +159,29 @@ export function findBinary(name, opts = {}) {
 }
 
 function defaultExecRunner(binPath, args) {
-  try {
-    return execFileSync(binPath, args, {
-      encoding: 'utf8',
-      timeout: 5000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-  } catch {
-    return '';
-  }
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        binPath,
+        args,
+        {
+          encoding: 'utf8',
+          timeout: 5000,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true
+        },
+        (err, stdout) => resolve(err ? '' : String(stdout || ''))
+      );
+    } catch {
+      resolve('');
+    }
+  });
 }
 
 /**
- * Probes yt-dlp and ffmpeg installations, versions, and `--js-runtimes` support.
+ * Probes yt-dlp and ffmpeg installations, versions, and `--js-runtimes` support asynchronously.
  */
-export function detectBinaries(opts = {}) {
+export async function detectBinaries(opts = {}) {
   const isDefaultCall = !opts.platform && !opts.env && !opts.homeDir && !opts.execRunner;
   if (isDefaultCall && !opts.refresh && cachedBinaries) {
     return cachedBinaries;
@@ -186,20 +193,21 @@ export function detectBinaries(opts = {}) {
   const execRunner = opts.execRunner ?? defaultExecRunner;
 
   const ytdlpPath = findBinary('yt-dlp', { platform, env, homeDir });
-  let ytdlpVersion = '';
-  let supportsJsRuntimes = false;
-  if (ytdlpPath) {
-    ytdlpVersion = String(execRunner(ytdlpPath, ['--version']) || '').trim().split(/\r?\n/)[0] || '';
-    const helpText = String(execRunner(ytdlpPath, ['--help']) || '');
-    supportsJsRuntimes = /--js-runtimes\b/.test(helpText);
-  }
-
   const ffmpegPath = findBinary('ffmpeg', { platform, env, homeDir });
+
+  const [ytdlpVerOut, ytdlpHelpOut, ffOut] = await Promise.all([
+    ytdlpPath ? Promise.resolve(execRunner(ytdlpPath, ['--version'])).catch(() => '') : '',
+    ytdlpPath ? Promise.resolve(execRunner(ytdlpPath, ['--help'])).catch(() => '') : '',
+    ffmpegPath ? Promise.resolve(execRunner(ffmpegPath, ['-version'])).catch(() => '') : ''
+  ]);
+
+  const ytdlpVersion = ytdlpPath ? String(ytdlpVerOut || '').trim().split(/\r?\n/)[0] || '' : '';
+  const supportsJsRuntimes = ytdlpPath ? /--js-runtimes\b/.test(String(ytdlpHelpOut || '')) : false;
   let ffmpegVersion = '';
   if (ffmpegPath) {
-    const ffOut = String(execRunner(ffmpegPath, ['-version']) || '');
-    const m = /ffmpeg version\s+([^\s]+)/i.exec(ffOut);
-    ffmpegVersion = m ? m[1] : ffOut.trim().split(/\r?\n/)[0] || '';
+    const ffText = String(ffOut || '');
+    const m = /ffmpeg version\s+([^\s]+)/i.exec(ffText);
+    ffmpegVersion = m ? m[1] : ffText.trim().split(/\r?\n/)[0] || '';
   }
 
   const result = {
@@ -445,6 +453,12 @@ function normalizeSubtitleList(subtitlesObj, autoObj, videoLang) {
   return [...manual, ...auto];
 }
 
+function parseOptionalDuration(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 /**
  * Normalizes raw `yt-dlp --dump-single-json` video metadata into clean presets and subtitles.
  */
@@ -453,8 +467,7 @@ export function normalizeProbeJson(raw, { hasFfmpeg = false } = {}) {
   const formats = Array.isArray(obj.formats) ? obj.formats : [];
   const liveStatus = String(obj.live_status || '');
   const isLive = Boolean(obj.is_live === true || liveStatus === 'is_live' || liveStatus === 'is_upcoming');
-  const durationNum = Number(obj.duration);
-  const duration = Number.isFinite(durationNum) && durationNum >= 0 ? durationNum : null;
+  const duration = parseOptionalDuration(obj.duration);
 
   const audioOnlyFormats = formats.filter(
     (f) => f && f.acodec && f.acodec !== 'none' && (!f.vcodec || f.vcodec === 'none')
@@ -615,7 +628,7 @@ export function normalizePlaylistJson(raw, maxItems = 250) {
     }
     if (!entryUrl) continue;
 
-    const dur = Number(e.duration);
+    const duration = parseOptionalDuration(e.duration);
     const thumb = safeHttpUrlOrEmpty(e.thumbnail) ||
       (Array.isArray(e.thumbnails)
         ? [...e.thumbnails].reverse().map((t) => safeHttpUrlOrEmpty(t?.url)).find(Boolean) || ''
@@ -626,7 +639,7 @@ export function normalizePlaylistJson(raw, maxItems = 250) {
       index: valid.length + 1,
       title: truncateCodePoints(rawTitle || `Vídeo ${valid.length + 1}`, 180),
       url: entryUrl,
-      duration: Number.isFinite(dur) && dur >= 0 ? dur : null,
+      duration,
       uploader: truncateCodePoints(String(e.uploader || e.channel || uploader).trim(), 80),
       thumbnail: thumb
     });
