@@ -16,6 +16,7 @@
       buildSuggestedFilename,
       formatBytes,
       formatDuration,
+      quoteArg,
       buildCliCommands
     } from '../shared/media-utils.js';
 
@@ -523,8 +524,13 @@
         'custom filename template'
       );
       const cli = buildCliCommands({ url: 'https://cdn.test/m.m3u8', referer: 'https://site.test/', type: 'hls', ext: 'mp4' });
-      assert(cli.ffmpeg.includes('Referer: https://site.test/'), 'ffmpeg referer');
-      assert(cli.ytdlp.includes('--referer "https://site.test/"'), 'yt-dlp referer');
+      assert(cli.ffmpeg.includes("Referer: https://site.test/"), 'ffmpeg referer');
+      assert(cli.ytdlp.includes("--referer 'https://site.test/'"), 'yt-dlp referer single-quoted');
+      assert(cli.ytdlp.includes("-- 'https://cdn.test/m.m3u8'"), 'yt-dlp separates URL with --');
+      assertEq(quoteArg("$(whoami)`id`'evil'\r\n"), "'$(whoami)`id`'\\''evil'\\'''", 'quoteArg neutralizes shell expansions, single quotes & control chars');
+      const injectedCli = buildCliCommands({ url: 'https://evil.test/$(rm -rf /).m3u8', referer: 'https://evil.test/`id`', pageTitle: '-dash-title', type: 'hls', ext: 'mp4' });
+      assert(injectedCli.ffmpeg.includes("'https://evil.test/$(rm -rf /).m3u8'"), 'ffmpeg wraps $(...) in single quotes');
+      assert(injectedCli.ffmpeg.includes("'./-dash-title.mp4'"), 'ffmpeg prefixes leading-dash output filename');
     });
 
     await test('hls-parser: Master + Media + AES-128 + ByteRange + fMP4 + DRM', () => {

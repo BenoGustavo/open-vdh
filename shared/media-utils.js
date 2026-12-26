@@ -476,11 +476,12 @@ export function formatBitrate(bps) {
 }
 
 /**
- * Escapes double quotes for safe copy-paste CLI commands.
+ * POSIX single-quotes a CLI argument so copied commands cannot execute
+ * $(...), backticks, $VAR, or header/flag injections in shell terminals.
  */
 export function quoteArg(value) {
-  const safe = String(value || '').replace(/[\r\n]/g, '').replace(/"/g, '\\"');
-  return `"${safe}"`;
+  const safe = String(value ?? '').replace(/[\x00-\x1f\x7f]/g, '');
+  return `'${safe.replace(/'/g, "'\\''")}'`;
 }
 
 /**
@@ -489,12 +490,13 @@ export function quoteArg(value) {
 export function buildCliCommands(item) {
   const url = item.url || '';
   const outExt = item.type === 'hls' || item.type === 'dash' ? 'mp4' : (item.ext || 'mp4');
-  const outFile = buildSuggestedFilename({
+  const rawOutFile = buildSuggestedFilename({
     pageTitle: item.pageTitle,
     url,
     dispositionFilename: item.dispositionFilename,
     ext: outExt
   });
+  const outFile = rawOutFile.startsWith('-') ? `./${rawOutFile}` : rawOutFile;
 
   const ffmpegHeaders = [];
   if (item.referer) ffmpegHeaders.push(`Referer: ${item.referer}`);
@@ -513,7 +515,7 @@ export function buildCliCommands(item) {
   if (item.origin) {
     ytdlpParts.push('--add-header', quoteArg(`Origin:${item.origin}`));
   }
-  ytdlpParts.push('-o', quoteArg(outFile), quoteArg(url));
+  ytdlpParts.push('-o', quoteArg(outFile), '--', quoteArg(url));
 
   return {
     ffmpeg: ffmpegParts.join(' '),
