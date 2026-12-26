@@ -123,6 +123,67 @@ async function writeBgDownloads(list) {
   return trimmed;
 }
 
+function createBgJob(fields) {
+  return {
+    jobId: '',
+    title: 'Download',
+    format: 'MP4',
+    destination: 'local',
+    url: '',
+    status: 'downloading',
+    phase: 'direct',
+    percent: 0,
+    completed: 0,
+    failed: 0,
+    total: 1,
+    downloadedBytes: 0,
+    speedBps: 0,
+    etaSeconds: null,
+    filename: '',
+    driveFileId: '',
+    driveWebViewLink: '',
+    error: '',
+    warning: '',
+    startedAt: Date.now(),
+    ...fields
+  };
+}
+
+function prependBgJob(initialJob) {
+  return enqueueBgDownloadsUpdate(async () => {
+    const list = await readBgDownloads();
+    list.unshift(initialJob);
+    await writeBgDownloads(list);
+  });
+}
+
+async function launchCompanionJob({ initialJob, startFn, errorLabel }) {
+  const { jobId } = initialJob;
+  companionPendingAckIds.add(jobId);
+  let ack;
+  try {
+    await prependBgJob(initialJob);
+    companionJobMeta.set(jobId, { status: initialJob.status, phase: initialJob.phase });
+    ack = await startFn();
+  } finally {
+    companionPendingAckIds.delete(jobId);
+    if (companionCancelledBeforeAck.delete(jobId) && ack?.ok) {
+      companionClient.cancelJob(jobId);
+    }
+  }
+
+  if (!ack?.ok) {
+    clearPendingCompanionPatch(jobId);
+    companionJobMeta.delete(jobId);
+    await enqueueBgDownloadsUpdate(async () => {
+      const list = await readBgDownloads();
+      await writeBgDownloads(list.filter((j) => j.jobId !== jobId));
+    });
+    return { ok: false, jobId, error: ack?.error || errorLabel };
+  }
+  return { ok: true, jobId };
+}
+
 function markBgJobError(jobId, errorMsg) {
   return enqueueBgDownloadsUpdate(async () => {
     const list = await readBgDownloads();
@@ -2564,7 +2625,7 @@ async function handleMessage(message, sender) {
       const destination = resolveDestination(msgDest, settings);
       const jobId = `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
-      const initialJob = {
+      await prependBgJob(createBgJob({
         jobId,
         title: item.pageTitle || getHostname(item.url) || 'Stream',
         format: item.format || (item.type === 'dash' ? 'DASH' : 'HLS'),
@@ -2572,26 +2633,8 @@ async function handleMessage(message, sender) {
         url: item.url || '',
         status: 'analyzing',
         phase: 'analyzing',
-        percent: 0,
-        completed: 0,
-        failed: 0,
-        total: 0,
-        downloadedBytes: 0,
-        speedBps: 0,
-        etaSeconds: null,
-        filename: '',
-        driveFileId: '',
-        driveWebViewLink: '',
-        error: '',
-        warning: '',
-        startedAt: Date.now()
-      };
-
-      await enqueueBgDownloadsUpdate(async () => {
-        const list = await readBgDownloads();
-        list.unshift(initialJob);
-        await writeBgDownloads(list);
-      });
+        total: 0
+      }));
 
       await ensureOffscreenDocument();
       const offRes = await sendToOffscreen({
@@ -2681,36 +2724,17 @@ async function handleMessage(message, sender) {
       const jobId = `zip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       const cleanName = sanitizeFilename(zipFilename.replace(/\.zip$/i, ''), 'zip');
 
-      const initialJob = {
+      await prependBgJob(createBgJob({
         jobId,
         title: `${cleanName} (${items.length} itens)`,
         format: 'ZIP',
         destination,
-        url: '',
-        status: 'downloading',
         phase: 'batch',
-        percent: 0,
-        completed: 0,
         okCount: 0,
-        failed: 0,
         total: items.length,
-        downloadedBytes: 0,
-        speedBps: 0,
-        etaSeconds: null,
         filename: cleanName,
-        driveFileId: '',
-        driveWebViewLink: '',
-        itemStates: {},
-        error: '',
-        warning: '',
-        startedAt: Date.now()
-      };
-
-      await enqueueBgDownloadsUpdate(async () => {
-        const list = await readBgDownloads();
-        list.unshift(initialJob);
-        await writeBgDownloads(list);
-      });
+        itemStates: {}
+      }));
 
       await ensureOffscreenDocument();
       const offRes = await sendToOffscreen({
@@ -2885,34 +2909,13 @@ async function handleMessage(message, sender) {
         // - Local file <= 450 MB (or unknown size)
         if (useDrive || (!saveAs && (!probe.totalSize || probe.totalSize <= DIRECT_OFFSCREEN_MAX_BYTES))) {
           const jobId = `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-          const initialJob = {
+          await prependBgJob(createBgJob({
             jobId,
             title: item.pageTitle || getHostname(verifiedUrl) || 'Vídeo',
             format: verifiedExt.toUpperCase(),
             destination,
-            url: verifiedUrl,
-            status: 'downloading',
-            phase: 'direct',
-            percent: 0,
-            completed: 0,
-            failed: 0,
-            total: 1,
-            downloadedBytes: 0,
-            speedBps: 0,
-            etaSeconds: null,
-            filename: '',
-            driveFileId: '',
-            driveWebViewLink: '',
-            error: '',
-            warning: '',
-            startedAt: Date.now()
-          };
-
-          await enqueueBgDownloadsUpdate(async () => {
-            const list = await readBgDownloads();
-            list.unshift(initialJob);
-            await writeBgDownloads(list);
-          });
+            url: verifiedUrl
+          }));
 
           await ensureOffscreenDocument();
           const offRes = await sendToOffscreen({
@@ -2980,33 +2983,13 @@ async function handleMessage(message, sender) {
       // Images / Subtitles: if sending to Google Drive, route through Offscreen verified upload!
       if (useDrive && item.category === 'image') {
         const jobId = `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        const initialJob = {
+        await prependBgJob(createBgJob({
           jobId,
           title: item.alt || item.pageTitle || getHostname(item.url) || 'Imagem',
           format: (item.ext || 'JPG').toUpperCase(),
           destination,
-          url: item.url,
-          status: 'downloading',
-          phase: 'direct',
-          percent: 0,
-          completed: 0,
-          failed: 0,
-          total: 1,
-          downloadedBytes: 0,
-          speedBps: 0,
-          etaSeconds: null,
-          filename: '',
-          driveFileId: '',
-          driveWebViewLink: '',
-          error: '',
-          warning: '',
-          startedAt: Date.now()
-        };
-        await enqueueBgDownloadsUpdate(async () => {
-          const list = await readBgDownloads();
-          list.unshift(initialJob);
-          await writeBgDownloads(list);
-        });
+          url: item.url
+        }));
         await ensureOffscreenDocument();
         const offRes = await sendToOffscreen({
           action: 'OFFSCREEN_START_DIRECT',
@@ -3158,8 +3141,7 @@ async function handleMessage(message, sender) {
       }, sender);
     }
 
-    case 'OPEN_STREAM_DOWNLOADER':
-    case 'OPEN_HLS_DOWNLOADER': {
+    case 'OPEN_STREAM_DOWNLOADER': {
       const { item, autoStart = false, preselectedVariantUrl = '', preselectedTrackId = '' } = message;
       if (!item?.url && !item?.syntheticKey) {
         return { ok: false, error: 'URL do stream ausente.' };
@@ -3269,7 +3251,7 @@ async function handleMessage(message, sender) {
       }
 
       const jobId = `cmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const initialJob = {
+      const initialJob = createBgJob({
         jobId,
         source: 'companion',
         title: title || filename || getHostname(url) || 'Download Companion',
@@ -3278,60 +3260,26 @@ async function handleMessage(message, sender) {
         url,
         status: 'analyzing',
         phase: 'analyzing',
-        percent: 0,
-        completed: 0,
-        failed: 0,
-        total: 1,
-        downloadedBytes: 0,
-        speedBps: 0,
-        etaSeconds: null,
-        filename: filename || '',
-        driveFileId: '',
-        driveWebViewLink: '',
-        error: '',
-        warning: '',
-        startedAt: Date.now()
-      };
+        filename: filename || ''
+      });
 
-      companionPendingAckIds.add(jobId);
-      let ack;
-      try {
-        await enqueueBgDownloadsUpdate(async () => {
-          const list = await readBgDownloads();
-          list.unshift(initialJob);
-          await writeBgDownloads(list);
-        });
-        companionJobMeta.set(jobId, { status: 'analyzing', phase: 'analyzing' });
-
-        ack = await companionClient.startDownload({
-          jobId,
-          url,
-          preset,
-          ...(formatId ? { formatId } : {}),
-          ...(subtitleLang ? { subtitleLang } : {}),
-          ...(subtitleAuto ? { subtitleAuto: true } : {}),
-          filename: filename || title || 'video',
-          subfolder,
-          destination,
-          ...(drive ? { drive } : {})
-        });
-      } finally {
-        companionPendingAckIds.delete(jobId);
-        if (companionCancelledBeforeAck.delete(jobId) && ack?.ok) {
-          companionClient.cancelJob(jobId);
-        }
-      }
-
-      if (!ack?.ok) {
-        clearPendingCompanionPatch(jobId);
-        companionJobMeta.delete(jobId);
-        await enqueueBgDownloadsUpdate(async () => {
-          const list = await readBgDownloads();
-          await writeBgDownloads(list.filter((j) => j.jobId !== jobId));
-        });
-        return { ok: false, jobId, error: ack?.error || 'Falha ao iniciar download no Companion.' };
-      }
-      return { ok: true, jobId };
+      return launchCompanionJob({
+        initialJob,
+        errorLabel: 'Falha ao iniciar download no Companion.',
+        startFn: () =>
+          companionClient.startDownload({
+            jobId,
+            url,
+            preset,
+            ...(formatId ? { formatId } : {}),
+            ...(subtitleLang ? { subtitleLang } : {}),
+            ...(subtitleAuto ? { subtitleAuto: true } : {}),
+            filename: filename || title || 'video',
+            subfolder,
+            destination,
+            ...(drive ? { drive } : {})
+          })
+      });
     }
 
     case 'COMPANION_BATCH_DOWNLOAD': {
@@ -3360,67 +3308,33 @@ async function handleMessage(message, sender) {
       }
 
       const jobId = `cmpb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const initialJob = {
+      const initialJob = createBgJob({
         jobId,
         source: 'companion',
         title: title || `Playlist Companion (${items.length} itens)`,
         format: preset === 'audio_mp3' ? 'MP3' : preset === 'audio_m4a' ? 'M4A' : 'MP4',
         destination,
-        url: '',
         status: 'analyzing',
         phase: 'batch_individual',
-        percent: 0,
-        completed: 0,
         okCount: 0,
-        failed: 0,
         total: items.length,
-        downloadedBytes: 0,
-        speedBps: 0,
-        etaSeconds: null,
         filename: subfolder || '',
-        driveFileId: '',
-        driveWebViewLink: '',
-        itemStates: {},
-        error: '',
-        warning: '',
-        startedAt: Date.now()
-      };
+        itemStates: {}
+      });
 
-      companionPendingAckIds.add(jobId);
-      let ack;
-      try {
-        await enqueueBgDownloadsUpdate(async () => {
-          const list = await readBgDownloads();
-          list.unshift(initialJob);
-          await writeBgDownloads(list);
-        });
-        companionJobMeta.set(jobId, { status: 'analyzing', phase: 'batch_individual' });
-
-        ack = await companionClient.startBatchDownload({
-          jobId,
-          items,
-          preset,
-          subfolder,
-          destination,
-          ...(drive ? { drive } : {})
-        });
-      } finally {
-        companionPendingAckIds.delete(jobId);
-        if (companionCancelledBeforeAck.delete(jobId) && ack?.ok) {
-          companionClient.cancelJob(jobId);
-        }
-      }
-
-      if (!ack?.ok) {
-        clearPendingCompanionPatch(jobId);
-        companionJobMeta.delete(jobId);
-        await enqueueBgDownloadsUpdate(async () => {
-          const list = await readBgDownloads();
-          await writeBgDownloads(list.filter((j) => j.jobId !== jobId));
-        });
-        return { ok: false, jobId, error: ack?.error || 'Falha ao iniciar lote no Companion.' };
-      }
-      return { ok: true, jobId };
+      return launchCompanionJob({
+        initialJob,
+        errorLabel: 'Falha ao iniciar lote no Companion.',
+        startFn: () =>
+          companionClient.startBatchDownload({
+            jobId,
+            items,
+            preset,
+            subfolder,
+            destination,
+            ...(drive ? { drive } : {})
+          })
+      });
     }
 
     default:

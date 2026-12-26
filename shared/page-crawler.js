@@ -404,51 +404,17 @@ export function extractMediaFromHtml(
     }
   }
 
-  // 6. Embedded URLs inside inline JS / JSON configs (handles escaped https:\/\/..., skips iframe wrappers!)
-  let match;
-  GOOGLEVIDEO_URL_REGEX.lastIndex = 0;
-  let gvMatches = 0;
-  while ((match = GOOGLEVIDEO_URL_REGEX.exec(htmlText || '')) !== null && gvMatches < 40) {
-    gvMatches++;
-    pushMedia(match[0], { source: 'script' });
-  }
-
-  BLOGGER_EMBED_REGEX.lastIndex = 0;
-  let bgMatches = 0;
-  while ((match = BLOGGER_EMBED_REGEX.exec(htmlText || '')) !== null && bgMatches < 15) {
-    bgMatches++;
-    pushIframe(match[0]);
-  }
-
-  EMBEDDED_MEDIA_URL_REGEX.lastIndex = 0;
-  let scannedMatches = 0;
-  while ((match = EMBEDDED_MEDIA_URL_REGEX.exec(htmlText || '')) !== null && scannedMatches < 250) {
-    scannedMatches++;
-    const abs = resolveAbs(match[0], pageUrl);
-    if (!abs) continue;
-    // Never blindly classify an <iframe src> or disguised player route (e.g. .../6/bg.mp4?p=2) as an MP4!
-    if (seenIframes.has(abs) || isLikelyDisguisedPlayerUrl(abs)) {
-      pushIframe(abs);
-      continue;
+  // 6. Embedded URLs inside inline JS / JSON / Base64 (reuses pure-regex extractor, skipping iframe wrappers!)
+  const candidates = extractCandidateUrlsFromHtmlText(htmlText, pageUrl);
+  for (const cand of candidates.mediaUrls) {
+    if (seenIframes.has(cand.url) || isLikelyDisguisedPlayerUrl(cand.url)) {
+      pushIframe(cand.url);
+    } else {
+      pushMedia(cand.url, { source: 'script' });
     }
-    pushMedia(abs, { source: 'script' });
   }
-
-  // 7. Base64-encoded http(s):// video or player embed URLs inside scripts/HTML
-  BASE64_HTTP_REGEX.lastIndex = 0;
-  let b64Count = 0;
-  while ((match = BASE64_HTTP_REGEX.exec(htmlText || '')) !== null && b64Count < 40) {
-    b64Count++;
-    const decoded = tryDecodeBase64Url(match[0]);
-    if (!decoded) continue;
-    if (seenIframes.has(decoded) || isLikelyDisguisedPlayerUrl(decoded)) {
-      pushIframe(decoded);
-      continue;
-    }
-    pushMedia(decoded, { source: 'base64' });
-    if (!seen.has(decoded) && /(?:player|embed|video|stream|watch|animes|blogger|blogspot)/i.test(decoded)) {
-      pushIframe(decoded);
-    }
+  for (const ifrUrl of candidates.iframeUrls) {
+    pushIframe(ifrUrl);
   }
 
   // 8. <img> & <picture> gallery images

@@ -7,6 +7,7 @@
 // - Multi-level BaseURL resolution, DRM/ContentProtection detection, audio & subtitle tracks.
 
 import { formatBitrate } from './media-utils.js';
+import { resolveUrl } from './hls-parser.js';
 
 const DRM_SCHEME_NAMES = {
   'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed': 'Widevine',
@@ -28,18 +29,6 @@ export function parseIsoDuration(str) {
   const minutes = Number(match[5]) || 0;
   const seconds = Number(match[6]) || 0;
   return days * 86400 + hours * 3600 + minutes * 60 + seconds;
-}
-
-/**
- * Resolves a relative URL against a base URL.
- */
-function resolveDashUrl(rel, base) {
-  if (!rel) return base || '';
-  try {
-    return new URL(rel.trim(), base).href;
-  } catch {
-    return rel.trim();
-  }
 }
 
 /**
@@ -67,7 +56,7 @@ function firstDirectChild(el, localName) {
 function computeBaseUrl(el, parentBaseUrl) {
   const baseEl = firstDirectChild(el, 'BaseURL');
   if (!baseEl || !baseEl.textContent?.trim()) return parentBaseUrl;
-  return resolveDashUrl(baseEl.textContent.trim(), parentBaseUrl);
+  return resolveUrl(baseEl.textContent.trim(), parentBaseUrl);
 }
 
 /**
@@ -168,7 +157,7 @@ function buildRepresentationSegments({
   if (tpl && tpl.media) {
     const initSegment = tpl.initialization
       ? {
-          uri: resolveDashUrl(expandDashTemplate(tpl.initialization, varsBase), baseUrl),
+          uri: resolveUrl(expandDashTemplate(tpl.initialization, varsBase), baseUrl),
           byteRange: null
         }
       : null;
@@ -214,7 +203,7 @@ function buildRepresentationSegments({
         repeat = Math.min(repeat, 20000);
 
         for (let r = 0; r <= repeat; r++) {
-          const uri = resolveDashUrl(
+          const uri = resolveUrl(
             expandDashTemplate(tpl.media, {
               ...varsBase,
               number: segNumber,
@@ -245,7 +234,7 @@ function buildRepresentationSegments({
 
       for (let i = 0; i < count; i++) {
         const segNumber = tpl.startNumber + i;
-        const uri = resolveDashUrl(
+        const uri = resolveUrl(
           expandDashTemplate(tpl.media, {
             ...varsBase,
             number: segNumber,
@@ -283,7 +272,7 @@ function buildRepresentationSegments({
     const initEl = firstDirectChild(segList, 'Initialization');
     const initSegment = initEl
       ? {
-          uri: resolveDashUrl(initEl.getAttribute('sourceURL') || '', baseUrl),
+          uri: resolveUrl(initEl.getAttribute('sourceURL') || '', baseUrl),
           byteRange: parseDashRange(initEl.getAttribute('range'))
         }
       : null;
@@ -292,7 +281,7 @@ function buildRepresentationSegments({
     const segments = segUrls.map((el, idx) => ({
       index: idx,
       sequence: idx + 1,
-      uri: resolveDashUrl(el.getAttribute('media') || '', baseUrl),
+      uri: resolveUrl(el.getAttribute('media') || '', baseUrl),
       duration: segDurSec,
       byteRange: parseDashRange(el.getAttribute('mediaRange')),
       map: initSegment,

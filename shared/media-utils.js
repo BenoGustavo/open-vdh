@@ -20,9 +20,6 @@ const SUBTITLE_MIME_TYPES = new Set([
   'application/ttml+xml'
 ]);
 
-// Segment extensions that normally belong to adaptive streams (HLS/DASH chunks)
-const SEGMENT_EXTENSIONS = new Set(['m4s', 'm4f', 'cmfv', 'cmfa', 'cmft', 'ts', 'm2ts']);
-
 const HLS_MIME_TYPES = new Set([
   'application/vnd.apple.mpegurl',
   'application/x-mpegurl',
@@ -376,9 +373,10 @@ export function sanitizeFilename(rawName, fallbackExt = 'mp4') {
     name = 'video';
   }
 
-  // Guard against Windows reserved device names
-  if (RESERVED_WINDOWS_NAMES.has(name.toUpperCase())) {
-    name = `${name}_media`;
+  // Guard against Windows reserved device names (including dotted stems like CON.txt)
+  const firstStem = name.split('.')[0].toUpperCase();
+  if (RESERVED_WINDOWS_NAMES.has(firstStem)) {
+    name = name.replace(/^([^.]+)/, '$1_media');
   }
 
   // Truncate safely

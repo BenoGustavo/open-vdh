@@ -16,7 +16,9 @@ import {
   getHostname
 } from '../shared/media-utils.js';
 import { parseYouTubeUrl, isYouTubeUrl } from '../shared/youtube-utils.js';
+import { normalizeMediaFormat } from '../shared/popup-filters.js';
 import { initTheme } from '../shared/theme.js';
+import { sendMessage, createToast, copyText as copyToClipboard, badgeClassFor } from '../shared/ui-utils.js';
 
 initTheme(document.getElementById('btn-theme'));
 
@@ -86,30 +88,8 @@ let batchRunning = false;
 let activeZipJobId = null;
 let activeCompanionJobId = null;
 let gdriveConnected = false;
-let toastTimer = null;
-
-function showToast(msg) {
-  toastEl.textContent = msg;
-  toastEl.classList.remove('hidden');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2800);
-}
-
-function sendMessage(payload) {
-  return new Promise((resolve) => {
-    if (!chrome?.runtime?.sendMessage) {
-      resolve({ ok: false });
-      return;
-    }
-    chrome.runtime.sendMessage(payload, (res) => {
-      if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
-        return;
-      }
-      resolve(res || { ok: false });
-    });
-  });
-}
+const showToast = createToast(toastEl);
+const copyText = (text, label) => copyToClipboard(text, label, showToast);
 
 async function checkServiceWorkerFreshness() {
   if (!chrome?.runtime?.sendMessage) return true;
@@ -138,12 +118,6 @@ async function syncDestinationFromSw() {
   }
 }
 
-function normalizeFormatKey(item) {
-  const fmt = (item.format || item.ext || 'MEDIA').toUpperCase().replace(/\s*\(BLOB\)/i, '');
-  if (fmt === 'JPEG') return 'JPG';
-  return fmt;
-}
-
 function addDiscoveredItems(newItems) {
   const existingUrls = new Set(allItems.map((i) => i.url));
   const hasNetworkPlayable = (newItems || []).some(
@@ -160,7 +134,7 @@ function addDiscoveredItems(newItems) {
     const normalized = {
       ...raw,
       id,
-      formatKey: normalizeFormatKey(raw)
+      formatKey: normalizeMediaFormat(raw)
     };
     allItems.push(normalized);
     if (normalized.category === 'stream' || normalized.category === 'video') {
@@ -775,16 +749,6 @@ function updateSelectionUi() {
       : `${prefix}Baixar individuais (${count})`;
   }
   btnBatchDownload.disabled = count === 0 || batchRunning;
-}
-
-function badgeClassFor(item) {
-  if (item.source === 'companion') return 'badge-yt';
-  if (item.type === 'hls') return 'badge-hls';
-  if (item.type === 'dash') return 'badge-dash';
-  if (item.category === 'audio') return 'badge-audio';
-  if (item.category === 'subtitle') return 'badge-subtitle';
-  if (item.category === 'image') return 'badge-image';
-  return 'badge-video';
 }
 
 function renderResults() {

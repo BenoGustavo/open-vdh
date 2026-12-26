@@ -64,7 +64,6 @@
     import {
       allocateRuleId,
       applyTabHeaderRule,
-      applyDownloadUrlHeaderRule,
       applyBackgroundHeaderRule,
       removeHeaderRule
     } from '../shared/dnr-rules.js';
@@ -513,6 +512,7 @@
       assertEq(classifyMedia({ url: 'https://cdn.test/seg01.m4s', contentType: 'video/iso.segment', contentLength: '200000' }), null, 'ignores m4s');
       assertEq(classifyMedia({ url: 'https://cdn.test/seg01.ts', contentType: 'video/mp2t', contentLength: '300000' }), null, 'ignores small ts');
       assertEq(sanitizeFilename('CON', 'mp4'), 'CON_media.mp4', 'Windows reserved guard');
+      assertEq(sanitizeFilename('CON.txt', 'mp4'), 'CON_media.txt.mp4', 'Windows reserved dotted stem guard');
       assertEq(
         buildSuggestedFilename({
           pageTitle: 'Aula: Teste',

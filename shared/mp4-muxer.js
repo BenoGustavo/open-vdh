@@ -457,14 +457,12 @@ export function extractTracksFromMp4(inputBytes) {
         };
 
         let baseDataOffset = (tfhdFlags & 0x020000) ? b.offset : prevTrafEnd;
-        let hasExplicitBaseOffset = false;
         let defaultDuration = trex.defaultSampleDuration;
         let defaultSize = trex.defaultSampleSize;
         let defaultFlags = trex.defaultSampleFlags;
 
         if (tfhdFlags & 0x000001) {
           baseDataOffset = readU64(u8, tfOff);
-          hasExplicitBaseOffset = true;
           tfOff += 8;
         }
         if (tfhdFlags & 0x000002) tfOff += 4; // sample_description_index

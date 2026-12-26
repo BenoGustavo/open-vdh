@@ -188,7 +188,6 @@ export function parseSpsDimensions(spsNal) {
 function splitAnnexBNalus(data) {
   const nalus = [];
   const len = data.byteLength;
-  let i = 0;
 
   // Find first start code (00 00 01 or 00 00 00 01)
   const findStartCode = (from) => {

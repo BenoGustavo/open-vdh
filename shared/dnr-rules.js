@@ -2,6 +2,8 @@
 // Manages temporary declarativeNetRequest session rules to attach Referer / Origin / Authorization
 // headers and strip chrome-extension:// Origin leaks when fetching protected streams & media.
 
+import { getHostname } from './media-utils.js';
+
 const TAB_RULE_ID_BASE = 20000;
 const TAB_RULE_ID_MOD = 50000;
 const DYNAMIC_RULE_ID_BASE = 100000;
@@ -19,19 +21,10 @@ function isAscii(str) {
   return /^[\x20-\x7E]+$/.test(str);
 }
 
-export function extractHostname(url) {
-  if (!url || typeof url !== 'string') return '';
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return '';
-  }
-}
-
 export function collectUniqueDomains(urls) {
   const domains = new Set();
   for (const u of urls || []) {
-    const h = extractHostname(u);
+    const h = getHostname(u).toLowerCase();
     if (h && isAscii(h)) domains.add(h);
   }
   return Array.from(domains);
@@ -240,13 +233,6 @@ export async function applyBackgroundHeaderRule(
     console.warn('[OpenVDH] Falha ao aplicar regra DNR em background:', err);
     return null;
   }
-}
-
-/**
- * Alias kept for compatibility with existing callers/tests.
- */
-export async function applyDownloadUrlHeaderRule(url, opts = {}) {
-  return applyBackgroundHeaderRule(url, opts);
 }
 
 /**

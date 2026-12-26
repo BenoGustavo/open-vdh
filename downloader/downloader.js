@@ -14,6 +14,7 @@ import { applyTabHeaderRule, removeHeaderRule } from '../shared/dnr-rules.js';
 import { getSettings, DEFAULT_SETTINGS } from '../shared/settings.js';
 import { DualTrackDownloadJob } from './hls-engine.js';
 import { initTheme } from '../shared/theme.js';
+import { createToast, copyText as copyToClipboard } from '../shared/ui-utils.js';
 
 initTheme(document.getElementById('btn-theme'));
 
@@ -85,18 +86,13 @@ let selectedVariant = null; // HLS variant or DASH video track
 let activeVideoPlaylist = null;
 let availableAudioTracks = []; // Normalized: [{ label, url?, playlist? }]
 let activeJob = null;
-let toastTimer = null;
 
 if (typeof window.showSaveFilePicker !== 'function') {
   diskStreamWrap.classList.add('hidden');
 }
 
-function showToast(msg) {
-  toastEl.textContent = msg;
-  toastEl.classList.remove('hidden');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2800);
-}
+const showToast = createToast(toastEl);
+const copyText = (text, label) => copyToClipboard(text, label, showToast);
 
 function showAlert(message, type = 'info') {
   if (!message) {
@@ -106,15 +102,6 @@ function showAlert(message, type = 'info') {
   }
   alertBox.className = `alert ${type}`;
   alertBox.textContent = message;
-}
-
-async function copyText(text, label) {
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(`${label} copiado!`);
-  } catch {
-    showToast('Falha ao copiar texto.');
-  }
 }
 
 function getOriginOf(url) {

@@ -874,12 +874,6 @@ body {
   color: var(--warn-text);
 }
 
-.banner-actions {
-  display: flex;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
 .banner-btn {
   padding: 4px 9px;
   border-radius: var(--radius-xs);

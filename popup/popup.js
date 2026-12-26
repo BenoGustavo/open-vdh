@@ -20,6 +20,7 @@ import {
 } from '../shared/popup-filters.js';
 import { extractDriveFolderId } from '../shared/gdrive-client.js';
 import { initTheme } from '../shared/theme.js';
+import { sendMessage, createToast, copyText as copyToClipboard, badgeClassFor } from '../shared/ui-utils.js';
 
 const ICON_PC = '<svg class="ui-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 const ICON_CLOUD = '<svg class="ui-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>';
@@ -46,7 +47,6 @@ const btnEmptySwitchAll = document.getElementById('btn-empty-switch-all');
 const btnEmptyCompanion = document.getElementById('btn-empty-companion');
 const footerCompanionSep = document.getElementById('footer-companion-sep');
 const btnCompanionProbe = document.getElementById('btn-companion-probe');
-const contextBannerEl = document.getElementById('context-banner');
 const swStaleBanner = document.getElementById('sw-stale-banner');
 const btnReloadExt = document.getElementById('btn-reload-ext');
 
@@ -168,39 +168,8 @@ let forceShowMsePanel = false;
 let selectedImageUrls = new Set();
 let gallerySelectionInitialized = false;
 const inspectedVariantsCache = new Map();
-let toastTimer = null;
-
-function showToast(message) {
-  toastEl.textContent = message;
-  toastEl.classList.remove('hidden');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2800);
-}
-
-async function copyText(text, label) {
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(`${label} copiado!`);
-  } catch {
-    showToast('Não foi possível copiar para a área de transferência.');
-  }
-}
-
-function sendMessage(payload) {
-  return new Promise((resolve) => {
-    if (!chrome?.runtime?.sendMessage) {
-      resolve({ ok: false });
-      return;
-    }
-    chrome.runtime.sendMessage(payload, (response) => {
-      if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
-        return;
-      }
-      resolve(response || { ok: false });
-    });
-  });
-}
+const showToast = createToast(toastEl);
+const copyText = (text, label) => copyToClipboard(text, label, showToast);
 
 function isCompanionReady() {
   return Boolean(companionInfo?.installed && companionInfo?.ytdlp?.installed);
@@ -733,11 +702,6 @@ function updateCounts() {
   document.getElementById('count-gallery').textContent = images.length;
 }
 
-function renderContextBanner() {
-  contextBannerEl.className = 'banner hidden';
-  contextBannerEl.innerHTML = '';
-}
-
 function getCompanionDestUi() {
   const dest = settings.downloadDestination || gdriveStatus.destination || 'local';
   const isCloud = dest === 'gdrive' || dest === 'both';
@@ -977,7 +941,6 @@ function renderCompanionPanel() {
   // Public YouTube playlist state
   if (companionProbeState.kind === 'playlist') {
     const entries = Array.isArray(data.entries) ? data.entries : [];
-    const totalCount = Number(data.totalCount) || entries.length;
     const head = document.createElement('div');
     head.className = 'cmp-header';
     const titleRow = document.createElement('div');
@@ -1241,14 +1204,6 @@ function renderMsePanel() {
     mseDetails.innerHTML = 'Ative e dê play (ou recarregue) para gravar streams <code>blob:</code> da memória do player e exportar em <code>.mp4</code>.';
     mseActions.classList.add('hidden');
   }
-}
-
-function badgeClassFor(item) {
-  if (item.type === 'hls') return 'badge-hls';
-  if (item.type === 'dash') return 'badge-dash';
-  if (item.category === 'subtitle') return 'badge-subtitle';
-  if (item.category === 'audio') return 'badge-audio';
-  return 'badge-video';
 }
 
 function buildDisplayTitle(item) {
@@ -1945,7 +1900,6 @@ function render() {
   renderBgDownloads();
   updateScopeUi();
   updateCounts();
-  renderContextBanner();
   renderMsePanel();
   const companionVisible = renderCompanionPanel();
 

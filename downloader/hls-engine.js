@@ -767,5 +767,3 @@ export class DualTrackDownloadJob {
     };
   }
 }
-
-export { concatU8 };
