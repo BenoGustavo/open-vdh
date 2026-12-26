@@ -1931,3 +1931,42 @@ test('gdrive-client: concurrent ensureDriveFolderPath deduplicates creation and 
     globalThis.fetch = origFetch;
   }
 });
+
+test('host: shutdown kills in-flight probe subprocesses cleanly', async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let probeKilled = false;
+  let probeChild = null;
+
+  const host = startNativeHost({
+    stdin,
+    stdout,
+    idleTimeoutMs: 60_000,
+    downloadsDir: os.tmpdir(),
+    exitFn: () => {},
+    detectBinariesImpl: () => ({
+      platform: process.platform,
+      nodePath: process.execPath,
+      nodeVersion: process.version,
+      downloadsDir: os.tmpdir(),
+      ytdlp: { installed: true, path: process.execPath, version: '2026.12', supportsJsRuntimes: false },
+      ffmpeg: { installed: false, path: null, version: '' }
+    }),
+    spawnImpl: () => {
+      probeChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+      probeChild.once('close', () => { probeKilled = true; });
+      return probeChild;
+    }
+  });
+
+  writeNativeFrame(stdin, { action: 'probe', reqId: 'probe_hang', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(probeChild, 'probe child process should have spawned');
+
+  await host.shutdown('test');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(probeKilled, true, 'shutdown must kill active probe child processes');
+});

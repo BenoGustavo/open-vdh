@@ -47,6 +47,7 @@ const DIRECT_OFFSCREEN_MAX_BYTES = 450 * 1024 * 1024; // Stream <= 450MB via ver
 const MAX_BG_DOWNLOADS = 30;
 const REQUEST_HEADER_TTL_MS = 60_000;
 const BG_DOWNLOADS_KEY = 'bg_downloads';
+const POOLED_TABS_KEY = 'pooled_proxy_tab_ids';
 const COMPANION_PROBE_TTL_MS = 10 * 60 * 1000;
 const COMPANION_PROBE_MAX_ENTRIES = 40;
 const COMPANION_PROGRESS_COALESCE_MS = 280;
@@ -121,6 +122,48 @@ async function writeBgDownloads(list) {
   await chrome.storage.session.set({ [BG_DOWNLOADS_KEY]: trimmed });
   return trimmed;
 }
+
+function markBgJobError(jobId, errorMsg) {
+  return enqueueBgDownloadsUpdate(async () => {
+    const list = await readBgDownloads();
+    const idx = list.findIndex((j) => j.jobId === jobId);
+    if (idx >= 0) {
+      list[idx].status = 'error';
+      list[idx].error = errorMsg;
+      list[idx].completedAt = Date.now();
+      await writeBgDownloads(list);
+    }
+  });
+}
+
+async function persistPooledTabIds() {
+  try {
+    const ids = Array.from(batchOriginTabs.values()).map((e) => e.tabId);
+    await chrome.storage.session.set({ [POOLED_TABS_KEY]: ids });
+  } catch {
+    // ignore
+  }
+}
+
+// Reclaim hidden proxy tabs orphaned if the MV3 service worker was terminated mid-batch.
+(async () => {
+  try {
+    const stored = await chrome.storage.session.get(POOLED_TABS_KEY);
+    const ids = Array.isArray(stored[POOLED_TABS_KEY]) ? stored[POOLED_TABS_KEY] : [];
+    if (ids.length > 0) {
+      await chrome.storage.session.remove(POOLED_TABS_KEY);
+      for (const tid of ids) {
+        try {
+          await chrome.tabs.remove(tid);
+        } catch {
+          // already closed
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+})();
 
 const companionProbeCache = new Map();
 function getCachedProbe(key) {
@@ -610,12 +653,15 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   tabBaseUrls.delete(tabId);
   tabHtmlUrls.delete(tabId);
   tabRedirectSources.delete(tabId);
+  let pooledChanged = false;
   for (const [origin, entry] of batchOriginTabs) {
     if (entry.tabId === tabId) {
       clearTimeout(entry.idleTimer);
       batchOriginTabs.delete(origin);
+      pooledChanged = true;
     }
   }
+  if (pooledChanged) await persistPooledTabIds();
   try {
     const prev = await readTabState(tabId);
     const synKeys = (prev.items || []).map((i) => i?.syntheticKey).filter(Boolean);
@@ -845,6 +891,7 @@ function waitForTabLoad(tabId, maxMs = 12_000) {
 async function releasePooledOriginTabs() {
   const entries = Array.from(batchOriginTabs.entries());
   batchOriginTabs.clear();
+  await persistPooledTabIds();
   for (const [, entry] of entries) {
     clearTimeout(entry.idleTimer);
     try {
@@ -860,6 +907,7 @@ function refreshPooledTabTimer(origin, entry) {
   entry.idleTimer = setTimeout(async () => {
     if (batchOriginTabs.get(origin) === entry) {
       batchOriginTabs.delete(origin);
+      await persistPooledTabIds();
       try {
         await chrome.tabs.remove(entry.tabId);
       } catch {
@@ -881,7 +929,7 @@ async function acquireSameOriginTab(targetUrl, fallbackPageUrl = '', preferredTa
   if (Number.isInteger(preferredTabId) && preferredTabId >= 0) {
     try {
       const tab = await chrome.tabs.get(preferredTabId);
-      if (tab?.url && getUrlOrigin(tab.url) === targetOrigin) {
+      if (tab?.url && !tab.discarded && getUrlOrigin(tab.url) === targetOrigin) {
         return { tabId: tab.id, tabUrl: tab.url, created: false, pooled: false };
       }
     } catch {
@@ -894,13 +942,14 @@ async function acquireSameOriginTab(targetUrl, fallbackPageUrl = '', preferredTa
   if (pooled) {
     try {
       const tab = await chrome.tabs.get(pooled.tabId);
-      if (tab?.url && getUrlOrigin(tab.url) === targetOrigin) {
+      if (tab?.url && !tab.discarded && getUrlOrigin(tab.url) === targetOrigin) {
         refreshPooledTabTimer(targetOrigin, pooled);
         return { tabId: tab.id, tabUrl: tab.url, created: false, pooled: true };
       }
     } catch {
       clearTimeout(pooled.idleTimer);
       batchOriginTabs.delete(targetOrigin);
+      await persistPooledTabIds();
     }
   }
 
@@ -908,7 +957,7 @@ async function acquireSameOriginTab(targetUrl, fallbackPageUrl = '', preferredTa
   try {
     const allTabs = await chrome.tabs.query({});
     const sameOriginTabs = allTabs.filter(
-      (t) => t.id !== undefined && t.url && getUrlOrigin(t.url) === targetOrigin
+      (t) => t.id !== undefined && !t.discarded && t.url && getUrlOrigin(t.url) === targetOrigin
     );
     if (sameOriginTabs.length > 0) {
       const exact = fallbackPageUrl ? sameOriginTabs.find((t) => t.url === fallbackPageUrl) : null;
@@ -937,6 +986,7 @@ async function acquireSameOriginTab(targetUrl, fallbackPageUrl = '', preferredTa
       const entry = { tabId: createdTab.id, idleTimer: null };
       refreshPooledTabTimer(targetOrigin, entry);
       batchOriginTabs.set(targetOrigin, entry);
+      await persistPooledTabIds();
       return { tabId: createdTab.id, tabUrl: openUrl, created: false, pooled: true };
     }
     return { tabId: createdTab.id, tabUrl: openUrl, created: true, pooled: false };
@@ -2549,15 +2599,7 @@ async function handleMessage(message, sender) {
       });
 
       if (!offRes.ok) {
-        await enqueueBgDownloadsUpdate(async () => {
-          const list = await readBgDownloads();
-          const idx = list.findIndex((j) => j.jobId === jobId);
-          if (idx >= 0) {
-            list[idx].status = 'error';
-            list[idx].error = offRes.error || 'Falha ao iniciar motor de download em segundo plano.';
-            await writeBgDownloads(list);
-          }
-        });
+        await markBgJobError(jobId, offRes.error || 'Falha ao iniciar motor de download em segundo plano.');
         return { ok: false, error: offRes.error || 'Falha ao iniciar download.' };
       }
 
@@ -2670,6 +2712,7 @@ async function handleMessage(message, sender) {
       });
 
       if (!offRes.ok) {
+        await markBgJobError(jobId, offRes.error || 'Falha ao iniciar empacotamento ZIP.');
         return { ok: false, error: offRes.error || 'Falha ao iniciar empacotamento ZIP.' };
       }
       return { ok: true, jobId, filename: cleanName, destination };
@@ -2873,6 +2916,7 @@ async function handleMessage(message, sender) {
           });
 
           if (!offRes.ok) {
+            await markBgJobError(jobId, offRes.error || 'Falha ao iniciar download direto verificado.');
             return { ok: false, error: offRes.error || 'Falha ao iniciar download direto verificado.' };
           }
           return {
@@ -2962,7 +3006,10 @@ async function handleMessage(message, sender) {
           subfolder,
           destination
         });
-        if (!offRes.ok) return { ok: false, error: offRes.error || 'Falha ao enviar imagem ao Drive.' };
+        if (!offRes.ok) {
+          await markBgJobError(jobId, offRes.error || 'Falha ao enviar imagem ao Drive.');
+          return { ok: false, error: offRes.error || 'Falha ao enviar imagem ao Drive.' };
+        }
         return { ok: true, jobId, via: 'gdrive', destination, filename: buildSuggestedFilename({ pageTitle: item.alt || item.pageTitle, url: item.url, ext: item.ext || 'jpg' }) };
       }
 
@@ -3233,16 +3280,16 @@ async function handleMessage(message, sender) {
         startedAt: Date.now()
       };
 
-      await enqueueBgDownloadsUpdate(async () => {
-        const list = await readBgDownloads();
-        list.unshift(initialJob);
-        await writeBgDownloads(list);
-      });
-      companionJobMeta.set(jobId, { status: 'analyzing', phase: 'analyzing' });
-
-      let ack;
       companionPendingAckIds.add(jobId);
+      let ack;
       try {
+        await enqueueBgDownloadsUpdate(async () => {
+          const list = await readBgDownloads();
+          list.unshift(initialJob);
+          await writeBgDownloads(list);
+        });
+        companionJobMeta.set(jobId, { status: 'analyzing', phase: 'analyzing' });
+
         ack = await companionClient.startDownload({
           jobId,
           url,
@@ -3326,16 +3373,16 @@ async function handleMessage(message, sender) {
         startedAt: Date.now()
       };
 
-      await enqueueBgDownloadsUpdate(async () => {
-        const list = await readBgDownloads();
-        list.unshift(initialJob);
-        await writeBgDownloads(list);
-      });
-      companionJobMeta.set(jobId, { status: 'analyzing', phase: 'batch_individual' });
-
-      let ack;
       companionPendingAckIds.add(jobId);
+      let ack;
       try {
+        await enqueueBgDownloadsUpdate(async () => {
+          const list = await readBgDownloads();
+          list.unshift(initialJob);
+          await writeBgDownloads(list);
+        });
+        companionJobMeta.set(jobId, { status: 'analyzing', phase: 'batch_individual' });
+
         ack = await companionClient.startBatchDownload({
           jobId,
           items,

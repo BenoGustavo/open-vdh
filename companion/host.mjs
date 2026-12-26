@@ -457,6 +457,7 @@ export function startNativeHost({
 } = {}) {
   const writer = createNativeWriter(stdout);
   const activeJobs = new Map();
+  const activeProbeChildren = new Set();
   const pendingTokenReplies = new Map();
   const probeQueue = [];
   let activeProbes = 0;
@@ -563,7 +564,11 @@ export function startNativeHost({
         return;
       }
 
-      if (job) job.child = child;
+      if (job) {
+        job.child = child;
+      } else {
+        activeProbeChildren.add(child);
+      }
       let stderrTail = '';
       let stdoutTail = '';
       const stdoutChunks = [];
@@ -602,6 +607,7 @@ export function startNativeHost({
       const finish = (code) => {
         if (timer) clearTimeout(timer);
         if (job && job.child === child) job.child = null;
+        activeProbeChildren.delete(child);
         if (outPump) outPump.end();
         errPump.end();
         resolve({
@@ -1382,13 +1388,16 @@ export function startNativeHost({
       job.cancelled = true;
       job.abortController.abort();
     }
+    const probeChildren = [...activeProbeChildren];
+    activeProbeChildren.clear();
     await Promise.race([
-      Promise.allSettled(
-        jobs.map(async (job) => {
+      Promise.allSettled([
+        ...jobs.map(async (job) => {
           await killProcessTree(job.child);
           await job.donePromise;
-        })
-      ),
+        }),
+        ...probeChildren.map((child) => killProcessTree(child))
+      ]),
       new Promise((resolve) => setTimeout(resolve, 4000))
     ]);
     await writer.flush();

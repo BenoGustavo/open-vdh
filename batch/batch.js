@@ -73,6 +73,7 @@ let scannedPages = []; // [{ url, title, count, videoCount, method, error }]
 let selectedIds = new Set();
 let itemStatusMap = new Map();
 let jobToItemId = new Map();
+let nextItemId = 1;
 
 let currentCat = 'all';
 let currentFormat = 'all';
@@ -155,7 +156,7 @@ function addDiscoveredItems(newItems) {
     if (!chkIncludeImages.checked && raw.category === 'image') continue;
     existingUrls.add(raw.url);
 
-    const id = `bi_${allItems.length}_${Math.abs(raw.url.length * 17)}`;
+    const id = `bi_${nextItemId++}_${Math.abs(raw.url.length * 17)}`;
     const normalized = {
       ...raw,
       id,
@@ -553,6 +554,7 @@ function resetResultsState() {
   scannedPages = [];
   selectedIds.clear();
   itemStatusMap.clear();
+  jobToItemId.clear();
   currentCat = 'all';
   currentFormat = 'all';
   currentPageFilter = 'all';
@@ -955,9 +957,9 @@ async function waitForBgJobCompletion(jobId) {
     const listener = (changes, area) => {
       if (area !== 'session' || !changes.bg_downloads?.newValue) return;
       const job = changes.bg_downloads.newValue.find((j) => j.jobId === jobId);
-      if (job && (job.status === 'completed' || job.status === 'error' || job.status === 'cancelled')) {
+      if (!job || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
         chrome.storage.onChanged.removeListener(listener);
-        resolve(job);
+        resolve(job || { status: 'error', error: 'Job encerrado' });
       }
     };
     chrome.storage.onChanged.addListener(listener);
@@ -1239,6 +1241,15 @@ async function runBatchDownload() {
       batchStatusEl.textContent = startRes.error || 'Falha ao iniciar empacotamento ZIP.';
       updateSelectionUi();
       showToast(startRes.error || 'Erro ao iniciar ZIP.');
+      return;
+    }
+
+    if (batchCancelled) {
+      await sendMessage({ action: 'CONTROL_BG_DOWNLOAD', jobId: startRes.jobId, command: 'cancel' });
+      batchRunning = false;
+      btnBatchStop.classList.add('hidden');
+      batchStatusEl.textContent = 'Lote cancelado.';
+      updateSelectionUi();
       return;
     }
 
