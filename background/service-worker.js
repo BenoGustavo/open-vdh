@@ -2626,7 +2626,12 @@ async function handleMessage(message, sender) {
         const list = await readBgDownloads();
         const idx = list.findIndex((j) => j.jobId === message.jobId);
         if (idx >= 0) {
-          list[idx] = { ...list[idx], ...(message.patch || {}) };
+          const patch = { ...(message.patch || {}) };
+          if (patch.itemStatePatch && typeof patch.itemStatePatch === 'object') {
+            patch.itemStates = { ...(list[idx].itemStates || {}), ...patch.itemStatePatch };
+            delete patch.itemStatePatch;
+          }
+          list[idx] = { ...list[idx], ...patch };
           await writeBgDownloads(list);
         }
       });

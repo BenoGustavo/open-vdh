@@ -931,6 +931,8 @@ async function executeBatchZipJob(payload) {
 
   const zip = new ZipBuilder();
   const itemStates = {};
+  let pendingItemPatch = {};
+  let lastProgressPush = 0;
   const skippedLines = [];
   const savedLines = [];
   let doneCount = 0;
@@ -941,8 +943,18 @@ async function executeBatchZipJob(payload) {
     itemStates[it.id] = { state: '', label: 'Na fila', detail: '' };
   }
 
-  const pushBatchProgress = (status = 'downloading', phase = 'batch') => {
+  const setItemState = (id, st) => {
+    itemStates[id] = st;
+    pendingItemPatch[id] = st;
+  };
+
+  const pushBatchProgress = (status = 'downloading', phase = 'batch', force = false) => {
+    const now = Date.now();
+    if (!force && now - lastProgressPush < 250) return;
+    lastProgressPush = now;
     const pct = items.length > 0 ? Math.min(99, Math.round((doneCount / items.length) * 100)) : 0;
+    const delta = pendingItemPatch;
+    pendingItemPatch = {};
     reportProgress(jobId, {
       status,
       phase,
@@ -952,15 +964,26 @@ async function executeBatchZipJob(payload) {
       failed: doneCount - okCount,
       total: items.length,
       downloadedBytes: totalBytesPacked,
-      itemStates: { ...itemStates }
+      ...(Object.keys(delta).length > 0 ? { itemStatePatch: delta } : {})
     });
   };
 
-  pushBatchProgress('downloading', 'batch');
+  reportProgress(jobId, {
+    status: 'downloading',
+    phase: 'batch',
+    percent: 0,
+    completed: 0,
+    okCount: 0,
+    failed: 0,
+    total: items.length,
+    downloadedBytes: 0,
+    itemStates: { ...itemStates }
+  });
+  lastProgressPush = Date.now();
 
   const processOneItem = async (item) => {
     if (entry.cancelled) return;
-    itemStates[item.id] = { state: 'active', label: 'Verificando...', detail: '' };
+    setItemState(item.id, { state: 'active', label: 'Verificando...', detail: '' });
     pushBatchProgress('downloading', 'batch');
 
     try {
@@ -971,11 +994,11 @@ async function executeBatchZipJob(payload) {
           preferredQuality,
           entry,
           onProgress: (p) => {
-            itemStates[item.id] = {
+            setItemState(item.id, {
               state: 'active',
               label: p.phase === 'muxing' ? 'Mux MP4...' : `${p.percent || 0}%`,
               detail: ''
-            };
+            });
             pushBatchProgress('downloading', 'batch');
           }
         });
@@ -991,7 +1014,7 @@ async function executeBatchZipJob(payload) {
         const storedName = await zip.addEntry(name, res.blob);
         totalBytesPacked += res.blob.size;
         savedLines.push(`[OK] ${storedName} (${res.blob.size} bytes) <- ${item.url}`);
-        itemStates[item.id] = { state: 'done', label: 'No ZIP ✓', detail: storedName };
+        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
         okCount++;
         return;
       }
@@ -1009,7 +1032,7 @@ async function executeBatchZipJob(payload) {
         const storedName = await zip.addEntry(name, srtText);
         totalBytesPacked += srtText.length;
         savedLines.push(`[OK] ${storedName} <- ${item.url}`);
-        itemStates[item.id] = { state: 'done', label: 'No ZIP ✓', detail: storedName };
+        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
         okCount++;
         return;
       }
@@ -1030,7 +1053,7 @@ async function executeBatchZipJob(payload) {
         const storedName = await zip.addEntry(name, res.blob);
         totalBytesPacked += res.blob.size;
         savedLines.push(`[OK] ${storedName} (${res.blob.size} bytes) <- ${item.url}`);
-        itemStates[item.id] = { state: 'done', label: 'No ZIP ✓', detail: storedName };
+        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
         okCount++;
         return;
       }
@@ -1054,11 +1077,11 @@ async function executeBatchZipJob(payload) {
           preferredQuality,
           entry,
           onProgress: (p) => {
-            itemStates[item.id] = {
+            setItemState(item.id, {
               state: 'active',
               label: p.phase === 'muxing' ? 'Mux MP4...' : `${p.percent || 0}%`,
               detail: ''
-            };
+            });
             pushBatchProgress('downloading', 'batch');
           }
         });
@@ -1072,7 +1095,7 @@ async function executeBatchZipJob(payload) {
         const storedName = await zip.addEntry(name, streamRes.blob);
         totalBytesPacked += streamRes.blob.size;
         savedLines.push(`[OK] ${storedName} (${streamRes.blob.size} bytes) <- ${item.url}`);
-        itemStates[item.id] = { state: 'done', label: 'No ZIP ✓', detail: storedName };
+        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
         okCount++;
         return;
       }
@@ -1089,7 +1112,7 @@ async function executeBatchZipJob(payload) {
         entry,
         expectImage: false,
         onProgress: (p) => {
-          itemStates[item.id] = { state: 'active', label: `${p.percent || 0}%`, detail: '' };
+          setItemState(item.id, { state: 'active', label: `${p.percent || 0}%`, detail: '' });
           pushBatchProgress('downloading', 'batch');
         }
       });
@@ -1105,7 +1128,7 @@ async function executeBatchZipJob(payload) {
         const storedName = await zip.addEntry(name, streamRes.blob);
         totalBytesPacked += streamRes.blob.size;
         savedLines.push(`[OK] ${storedName} <- ${item.url}`);
-        itemStates[item.id] = { state: 'done', label: 'No ZIP ✓', detail: storedName };
+        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
         okCount++;
         return;
       }
@@ -1120,20 +1143,20 @@ async function executeBatchZipJob(payload) {
       const storedName = await zip.addEntry(name, dlRes.blob);
       totalBytesPacked += dlRes.blob.size;
       savedLines.push(`[OK] ${storedName} (${dlRes.blob.size} bytes) <- ${item.url}`);
-      itemStates[item.id] = { state: 'done', label: 'No ZIP ✓', detail: storedName };
+      setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
       okCount++;
     } catch (err) {
       if (err?.name === 'AbortError' || entry.cancelled) {
-        itemStates[item.id] = { state: 'err', label: 'Cancelado', detail: '' };
+        setItemState(item.id, { state: 'err', label: 'Cancelado', detail: '' });
       } else {
         const msg = err?.message || 'Erro';
         const shortLbl = msg.toLowerCase().includes('html') ? 'Ignorado (HTML)' : 'Falhou';
-        itemStates[item.id] = { state: 'err', label: shortLbl, detail: msg };
+        setItemState(item.id, { state: 'err', label: shortLbl, detail: msg });
         skippedLines.push(`[IGNORADO] ${item.url} -> ${msg}`);
       }
     } finally {
       doneCount++;
-      pushBatchProgress('downloading', 'batch');
+      pushBatchProgress('downloading', 'batch', true);
     }
   };
 

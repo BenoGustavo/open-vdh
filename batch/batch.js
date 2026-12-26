@@ -799,6 +799,7 @@ function renderResults() {
       const isSel = selectedIds.has(item.id);
       const row = document.createElement('div');
       row.className = isSel ? 'item-row selected' : 'item-row';
+      row.dataset.itemId = item.id;
 
       const chk = document.createElement('input');
       chk.type = 'checkbox';
@@ -912,6 +913,30 @@ function renderResults() {
   }
 
   updateSelectionUi();
+}
+
+function patchItemStatusPills(changedIds) {
+  if (!changedIds || changedIds.size === 0) return;
+  for (const row of itemsListEl.children) {
+    const id = row.dataset?.itemId;
+    if (!id || !changedIds.has(id)) continue;
+    const right = row.querySelector('.item-right');
+    if (!right) continue;
+    const st = itemStatusMap.get(id);
+    let pill = right.querySelector('.status-pill');
+    if (!st) {
+      if (pill) pill.remove();
+      continue;
+    }
+    if (!pill) {
+      pill = document.createElement('span');
+      right.insertBefore(pill, right.firstChild);
+    }
+    pill.className = `status-pill ${st.state}`;
+    pill.textContent = st.label;
+    if (st.detail) pill.title = st.detail;
+    else pill.removeAttribute('title');
+  }
 }
 
 function renderPageLog() {
@@ -1332,15 +1357,15 @@ async function runBatchDownload() {
 if (chrome?.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'session' || !changes.bg_downloads?.newValue) return;
-    let dirty = false;
+    const changedIds = new Set();
     for (const job of changes.bg_downloads.newValue) {
       // Live sync for active Companion sequential batch job
       if (activeCompanionJobId && job.jobId === activeCompanionJobId) {
         if (job.itemStates) {
           for (const [id, st] of Object.entries(job.itemStates)) {
             itemStatusMap.set(id, st);
+            changedIds.add(id);
           }
-          dirty = true;
         }
         batchCountEl.textContent = `${job.completed || 0} / ${job.total || 0} (${job.okCount || 0} ok)`;
         batchBarEl.style.width = `${job.percent || 0}%`;
@@ -1362,8 +1387,8 @@ if (chrome?.storage?.onChanged) {
         if (job.itemStates) {
           for (const [id, st] of Object.entries(job.itemStates)) {
             itemStatusMap.set(id, st);
+            changedIds.add(id);
           }
-          dirty = true;
         }
         batchCountEl.textContent = `${job.completed || 0} / ${job.total || 0} (${job.okCount || 0} ok)`;
         batchBarEl.style.width = `${job.percent || 0}%`;
@@ -1379,7 +1404,7 @@ if (chrome?.storage?.onChanged) {
 
       const itemId = jobToItemId.get(job.jobId);
       if (!itemId) continue;
-      dirty = true;
+      changedIds.add(itemId);
       if (job.status === 'completed') {
         itemStatusMap.set(itemId, { state: 'done', label: job.driveFileId ? 'No Drive ✓' : 'Concluído ✓' });
       } else if (job.status === 'uploading' || job.phase === 'uploading') {
@@ -1392,7 +1417,7 @@ if (chrome?.storage?.onChanged) {
         itemStatusMap.set(itemId, { state: 'active', label: `${job.percent || 0}%` });
       }
     }
-    if (dirty) renderResults();
+    if (changedIds.size > 0) patchItemStatusPills(changedIds);
   });
 }
 

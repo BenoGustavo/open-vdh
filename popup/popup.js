@@ -1490,7 +1490,6 @@ function createMediaCard(item, { showCheckbox = false, showTabTag = false } = {}
   const inlineVariantsEl = document.createElement('div');
   inlineVariantsEl.className = 'inline-variants hidden';
 
-  const cli = buildCliCommands(item);
   const primaryBtn = document.createElement('button');
 
   if (item.type === 'hls' || item.type === 'dash') {
@@ -1617,6 +1616,7 @@ function createMediaCard(item, { showCheckbox = false, showTabTag = false } = {}
     copyCliBtn.textContent = 'CLI';
     copyCliBtn.title = 'Copiar comando FFmpeg (Shift+clique para yt-dlp)';
     copyCliBtn.addEventListener('click', (e) => {
+      const cli = buildCliCommands(item);
       if (e.shiftKey) copyText(cli.ytdlp, 'Comando yt-dlp');
       else copyText(cli.ffmpeg, 'Comando FFmpeg');
     });
@@ -2194,6 +2194,7 @@ async function loadAllTabsMedia({ deepScan = false, wakePlayers = false } = {}) 
   }
 
   if (res.ok) {
+    const prevCurSig = `${(tabState.items || []).map((i) => `${i.id}:${i.size || 0}`).join('|')}#${(tabState.images || []).length}`;
     allTabsSnapshot = {
       tabs: res.tabs || [],
       totalTabs: res.totalTabs || 0,
@@ -2214,12 +2215,18 @@ async function loadAllTabsMedia({ deepScan = false, wakePlayers = false } = {}) 
         };
       }
     }
+    const nextCurSig = `${(tabState.items || []).map((i) => `${i.id}:${i.size || 0}`).join('|')}#${(tabState.images || []).length}`;
     if (res.bgDownloads) bgDownloads = res.bgDownloads;
     if (res.settings) {
       settings = res.settings;
       syncSettingsUi();
     }
-    render();
+    if (viewScope === 'current' && !deepScan && prevCurSig === nextCurSig) {
+      updateScopeUi();
+      if (res.bgDownloads) renderBgDownloads();
+    } else {
+      render();
+    }
   }
   return res;
 }
