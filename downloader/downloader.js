@@ -586,13 +586,31 @@ async function triggerBlobDownload(blob, filename) {
   const objectUrl = URL.createObjectURL(blob);
   try {
     if (chrome?.downloads?.download) {
-      await chrome.downloads.download({
+      const downloadId = await chrome.downloads.download({
         url: objectUrl,
         filename,
         saveAs: false,
         conflictAction: 'uniquify'
       });
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+      if (chrome.downloads.onChanged && downloadId !== undefined) {
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          clearTimeout(fallbackTimer);
+          chrome.downloads.onChanged.removeListener(onChanged);
+          URL.revokeObjectURL(objectUrl);
+        };
+        const onChanged = (delta) => {
+          if (delta.id === downloadId && (delta.state?.current === 'complete' || delta.state?.current === 'interrupted')) {
+            cleanup();
+          }
+        };
+        const fallbackTimer = setTimeout(cleanup, 600_000);
+        chrome.downloads.onChanged.addListener(onChanged);
+      } else {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 600_000);
+      }
     } else {
       const a = document.createElement('a');
       a.href = objectUrl;
@@ -600,7 +618,7 @@ async function triggerBlobDownload(blob, filename) {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
     }
   } catch (err) {
     URL.revokeObjectURL(objectUrl);

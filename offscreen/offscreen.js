@@ -114,22 +114,31 @@ function collectSampleSegmentUrls(playlist, limit = 8) {
 
 async function saveBlobViaSw(jobId, blob, filename) {
   const blobUrl = URL.createObjectURL(blob);
-  const revokeTimer = setTimeout(() => {
-    URL.revokeObjectURL(blobUrl);
+  const revokeNow = () => {
+    const t = activeBlobUrls.get(blobUrl);
+    if (t) clearTimeout(t);
     activeBlobUrls.delete(blobUrl);
-  }, 300_000);
+    URL.revokeObjectURL(blobUrl);
+  };
+  const revokeTimer = setTimeout(revokeNow, 300_000);
   activeBlobUrls.set(blobUrl, revokeTimer);
 
-  const saveRes = await sendToSw({
-    action: 'OFFSCREEN_SAVE_BLOB',
-    jobId,
-    blobUrl,
-    filename
-  });
-  if (!saveRes.ok) {
-    throw new Error(saveRes.error || 'Falha ao salvar arquivo no navegador.');
+  try {
+    const saveRes = await sendToSw({
+      action: 'OFFSCREEN_SAVE_BLOB',
+      jobId,
+      blobUrl,
+      filename
+    });
+    if (!saveRes.ok) {
+      revokeNow();
+      throw new Error(saveRes.error || 'Falha ao salvar arquivo no navegador.');
+    }
+    return saveRes;
+  } catch (err) {
+    revokeNow();
+    throw err;
   }
-  return saveRes;
 }
 
 /**
@@ -981,6 +990,42 @@ async function executeBatchZipJob(payload) {
   });
   lastProgressPush = Date.now();
 
+  const packStreamResultIntoZip = async (item, streamRes, resolvedUrl) => {
+    const name = buildSuggestedFilename({
+      pageTitle: item.pageTitle,
+      url: resolvedUrl,
+      dispositionFilename: item.dispositionFilename,
+      ext: streamRes.ext,
+      variantLabel: streamRes.variantLabel,
+      template: settings.filenameTemplate
+    });
+    const storedName = await zip.addEntry(name, streamRes.blob);
+    totalBytesPacked += streamRes.blob.size;
+    savedLines.push(`[OK] ${storedName} (${streamRes.blob.size} bytes) <- ${item.url}`);
+    if (streamRes.audioBlob) {
+      const audioExt = streamRes.audioBlob.type?.includes('webm') ? 'weba' : 'm4a';
+      const audioName = buildSuggestedFilename({
+        pageTitle: item.pageTitle,
+        url: resolvedUrl,
+        ext: audioExt,
+        variantLabel: 'audio',
+        template: settings.filenameTemplate
+      });
+      const storedAudio = await zip.addEntry(audioName, streamRes.audioBlob);
+      totalBytesPacked += streamRes.audioBlob.size;
+      savedLines.push(`[OK] ${storedAudio} (${streamRes.audioBlob.size} bytes, áudio separado) <- ${item.url}`);
+    }
+    if (streamRes.warning) {
+      savedLines.push(`[AVISO] ${storedName}: ${streamRes.warning}`);
+    }
+    setItemState(item.id, {
+      state: 'done',
+      label: 'No ZIP ✓',
+      detail: streamRes.warning ? `${storedName} (${streamRes.warning})` : storedName
+    });
+    okCount++;
+  };
+
   const processOneItem = async (item) => {
     if (entry.cancelled) return;
     setItemState(item.id, { state: 'active', label: 'Verificando...', detail: '' });
@@ -1003,19 +1048,7 @@ async function executeBatchZipJob(payload) {
           }
         });
 
-        const name = buildSuggestedFilename({
-          pageTitle: item.pageTitle,
-          url: item.url,
-          dispositionFilename: item.dispositionFilename,
-          ext: res.ext,
-          variantLabel: res.variantLabel,
-          template: settings.filenameTemplate
-        });
-        const storedName = await zip.addEntry(name, res.blob);
-        totalBytesPacked += res.blob.size;
-        savedLines.push(`[OK] ${storedName} (${res.blob.size} bytes) <- ${item.url}`);
-        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
-        okCount++;
+        await packStreamResultIntoZip(item, res, item.url);
         return;
       }
 
@@ -1085,18 +1118,7 @@ async function executeBatchZipJob(payload) {
             pushBatchProgress('downloading', 'batch');
           }
         });
-        const name = buildSuggestedFilename({
-          pageTitle: item.pageTitle,
-          url: probe.finalUrl || item.url,
-          ext: streamRes.ext,
-          variantLabel: streamRes.variantLabel,
-          template: settings.filenameTemplate
-        });
-        const storedName = await zip.addEntry(name, streamRes.blob);
-        totalBytesPacked += streamRes.blob.size;
-        savedLines.push(`[OK] ${storedName} (${streamRes.blob.size} bytes) <- ${item.url}`);
-        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
-        okCount++;
+        await packStreamResultIntoZip(item, streamRes, probe.finalUrl || item.url);
         return;
       }
 
@@ -1124,12 +1146,7 @@ async function executeBatchZipJob(payload) {
           preferredQuality,
           entry
         });
-        const name = buildSuggestedFilename({ pageTitle: item.pageTitle, url: dlRes.streamUrl, ext: streamRes.ext, template: settings.filenameTemplate });
-        const storedName = await zip.addEntry(name, streamRes.blob);
-        totalBytesPacked += streamRes.blob.size;
-        savedLines.push(`[OK] ${storedName} <- ${item.url}`);
-        setItemState(item.id, { state: 'done', label: 'No ZIP ✓', detail: storedName });
-        okCount++;
+        await packStreamResultIntoZip(item, streamRes, dlRes.streamUrl);
         return;
       }
 

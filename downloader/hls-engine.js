@@ -90,6 +90,8 @@ export function extractTracksFromBuffer(u8, containerHint = '') {
   return [createTrackFromAdts(u8)];
 }
 
+const MAX_IN_MEMORY_REMUX_BYTES = Math.floor(1.5 * 1024 * 1024 * 1024);
+
 /**
  * Combines a downloaded video buffer and optional audio buffer into a clean seekable MP4 Blob.
  * Returns { blob, ext, remuxed, warning }.
@@ -101,6 +103,17 @@ export async function remuxOrMergeBlobs({
   audioContainer = 'm4a',
   remuxToMp4 = true
 }) {
+  const combinedBytes = (videoBlob?.size || 0) + (audioBlob?.size || 0);
+  if (combinedBytes > MAX_IN_MEMORY_REMUX_BYTES) {
+    return {
+      blob: videoBlob,
+      audioBlob,
+      ext: videoContainer || 'ts',
+      remuxed: false,
+      warning: 'Arquivo acima de 1,5 GB: remux em memória ignorado para evitar falta de RAM. Faixa salva no formato original (use FFmpeg se desejar converter).'
+    };
+  }
+
   // Case 1: Dual track (Video + Audio) -> merge into single MP4
   if (videoBlob && audioBlob) {
     if (videoContainer === 'webm' || audioContainer === 'weba' || audioContainer === 'webm') {
@@ -342,7 +355,10 @@ export class HlsDownloadEngine {
           false,
           ['decrypt']
         );
-      })();
+      })().catch((err) => {
+        if (this.keyCache.get(keyUri) === promise) this.keyCache.delete(keyUri);
+        throw err;
+      });
       this.keyCache.set(keyUri, promise);
     }
     return this.keyCache.get(keyUri);
@@ -352,10 +368,30 @@ export class HlsDownloadEngine {
     const key = mapKeyOf(map);
     if (!key) return null;
     if (!this.mapCache.has(key)) {
-      const promise = this.fetchBinary(map.uri, map.byteRange);
+      const promise = this.fetchBinary(map.uri, map.byteRange).catch((err) => {
+        if (this.mapCache.get(key) === promise) this.mapCache.delete(key);
+        throw err;
+      });
       this.mapCache.set(key, promise);
     }
     return this.mapCache.get(key);
+  }
+
+  async fetchInitSegmentWithRetry(map) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      await this.waitIfPaused();
+      try {
+        return await this.getMapBytes(map);
+      } catch (err) {
+        if (err?.name === 'AbortError' || this.abortController.signal.aborted) throw err;
+        lastError = err;
+        if (attempt < this.maxRetries) {
+          await sleep(400 * Math.pow(2, attempt), this.abortController.signal);
+        }
+      }
+    }
+    throw lastError || new Error('Falha ao baixar segmento de inicialização.');
   }
 
   async downloadSegmentWithRetry(segment) {
@@ -470,7 +506,7 @@ export class HlsDownloadEngine {
     this.emitProgress('downloading', true);
 
     if (this.playlist.initSegment) {
-      await this.getMapBytes(this.playlist.initSegment);
+      await this.fetchInitSegmentWithRetry(this.playlist.initSegment);
     }
 
     let cursor = 0;
