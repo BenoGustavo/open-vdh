@@ -21,7 +21,7 @@ Contribuições são muito bem-vindas! O **OpenVDH** é 100% open-source (MIT), 
 
 ## Rodando os testes automatizados
 
-Execute a suíte Node.js do Companion App (`30/30 passed`) e abra `tests/test-runner.html` no Chrome com `--allow-file-access-from-files` (ou via Chrome headless):
+Execute a suíte Node.js do Companion App (`31/31 passed`) e abra `tests/test-runner.html` no Chrome com `--allow-file-access-from-files` (ou via Chrome headless):
 
 ```bash
 node --test tests/companion.test.mjs
@@ -34,7 +34,7 @@ node --test tests/companion.test.mjs
   "file:///$(Resolve-Path tests/test-runner.html)"
 ```
 
-Certifique-se de que todos os testes passam (`30/30` no Node.js e `17/17 PASSED, 0 FAILED` no Chromium) antes de abrir um Pull Request.
+Certifique-se de que todos os testes passam (`31/31` no Node.js e `17/17 PASSED, 0 FAILED` no Chromium) antes de abrir um Pull Request.
 
 ## Padrão de Commits
 
