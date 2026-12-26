@@ -59,6 +59,7 @@
 
   async function handleMseExportReady(msg) {
     const resolver = pendingExports.get(msg.requestId);
+    if (!resolver) return;
     pendingExports.delete(msg.requestId);
 
     const { videoBlob, audioBlob, videoMime = '', audioMime = '', pageTitle = 'video-mse' } = msg;
@@ -408,7 +409,9 @@
     }
 
     if (message.action === 'MSE_EXPORT') {
-      const requestId = `exp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const requestId = crypto.randomUUID
+        ? crypto.randomUUID()
+        : `exp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
       const timeout = setTimeout(() => {
         if (pendingExports.has(requestId)) {
           pendingExports.delete(requestId);

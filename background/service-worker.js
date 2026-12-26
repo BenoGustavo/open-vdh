@@ -2153,28 +2153,47 @@ async function handleMessage(message, sender) {
     case 'RECORD_SYNTHETIC_MANIFEST': {
       const tabId = sender?.tab?.id;
       if (!Number.isInteger(tabId) || tabId < 0) return { ok: false };
+      const text = typeof message.text === 'string' ? message.text : '';
+      if (!text || text.length > 2 * 1024 * 1024) {
+        return { ok: false, error: 'Manifesto sintético inválido ou grande demais.' };
+      }
+      const rawBase = typeof message.baseUrl === 'string' && /^https?:\/\//i.test(message.baseUrl)
+        ? message.baseUrl
+        : (sender.tab.url || '');
+      const safeBlobUrl = typeof message.blobUrl === 'string' && /^blob:https?:\/\//i.test(message.blobUrl)
+        ? message.blobUrl
+        : '';
+      const tabState = await readTabState(tabId);
+      const existingSynCount = tabState.items.filter((i) => Boolean(i.syntheticKey)).length;
+      if (existingSynCount >= 12) {
+        return { ok: false, error: 'Limite de manifestos sintéticos por aba atingido.' };
+      }
       const protocol = message.protocol === 'dash' ? 'dash' : 'hls';
       const syntheticKey = `syn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      await chrome.storage.session.set({
-        [syntheticKey]: {
-          text: message.text || '',
-          baseUrl: message.baseUrl || sender.tab.url || ''
-        }
-      });
+      try {
+        await chrome.storage.session.set({
+          [syntheticKey]: {
+            text,
+            baseUrl: rawBase
+          }
+        });
+      } catch (err) {
+        return { ok: false, error: err?.message || 'Falha ao salvar manifesto sintético.' };
+      }
       await recordMediaItem(tabId, {
         category: 'stream',
         type: protocol,
         format: protocol === 'dash' ? 'DASH (Blob)' : 'HLS (Blob)',
         ext: protocol === 'dash' ? 'mpd' : 'm3u8',
         mime: protocol === 'dash' ? 'application/dash+xml' : 'application/vnd.apple.mpegurl',
-        url: message.blobUrl || `${message.baseUrl}#${syntheticKey}`,
-        referer: message.baseUrl || sender.tab.url || '',
-        documentUrl: message.baseUrl || sender.tab.url || '',
+        url: safeBlobUrl || `${rawBase}#${syntheticKey}`,
+        referer: rawBase,
+        documentUrl: rawBase,
         frameId: sender.frameId ?? 0,
         pageTitle: message.pageTitle || sender.tab.title || '',
         pageUrl: sender.tab.url || '',
         syntheticKey,
-        size: (message.text || '').length,
+        size: text.length,
         source: 'synthetic'
       });
       return { ok: true };
