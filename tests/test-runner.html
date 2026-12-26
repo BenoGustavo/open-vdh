@@ -951,7 +951,7 @@ s1.ts
 
       // Reject UTF-16LE BOM (FF FE) and raw AAC ADTS (FF F1) as MP3, while accepting genuine MPEG-1 Layer III (FF FB 90 00)
       assertEq(detectMediaSignature(new Uint8Array([0xff, 0xfe, 0x20, 0x00]), 'application/octet-stream').isBinaryMedia, false, 'UTF-16LE BOM not misclassified as MP3');
-      assertEq(detectMediaSignature(new Uint8Array([0xff, 0xf1, 0x50, 0x80]), 'application/octet-stream').ext, '', 'ADTS frame not misclassified as MP3');
+      assertEq(detectMediaSignature(new Uint8Array([0xff, 0xf1, 0x50, 0x80]), 'application/octet-stream').isBinaryMedia, false, 'ADTS frame not misclassified as MP3');
       assertEq(detectMediaSignature(new Uint8Array([0xff, 0xfb, 0x90, 0x00]), 'application/octet-stream').ext, 'mp3', 'valid MPEG-1 Layer III recognized as MP3');
     });
 

@@ -2427,7 +2427,7 @@ async function handleMessage(message, sender) {
       await saveSettings({
         gdriveClientId: clientId,
         gdriveFolderName: extractedId ? (settings.gdriveFolderName || 'OpenVDH') : folderInput,
-        gdriveFolderId: extractedId || (message.folderId ?? settings.gdriveFolderId ?? '')
+        gdriveFolderId: extractedId || (message.folderId ?? '')
       });
 
       const auth = await authenticateGoogleDrive({ clientId, interactive: true });

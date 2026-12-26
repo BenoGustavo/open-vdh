@@ -18,6 +18,7 @@ import {
   filterAndSortMedia,
   buildFilteredZipFilename
 } from '../shared/popup-filters.js';
+import { extractDriveFolderId } from '../shared/gdrive-client.js';
 import { initTheme } from '../shared/theme.js';
 
 const ICON_PC = '<svg class="ui-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
@@ -165,6 +166,7 @@ let companionProbeState = { url: '', probeUrl: '', kind: '', loading: false, err
 let companionProbeSeq = 0;
 let forceShowMsePanel = false;
 let selectedImageUrls = new Set();
+let gallerySelectionInitialized = false;
 const inspectedVariantsCache = new Map();
 let toastTimer = null;
 
@@ -1658,8 +1660,8 @@ function renderGallery() {
   galleryPanelEl.classList.remove('hidden');
   galleryGridEl.innerHTML = '';
 
-  const hasAnyValid = images.some((img) => selectedImageUrls.has(img.url));
-  if (!hasAnyValid) {
+  if (!gallerySelectionInitialized) {
+    gallerySelectionInitialized = true;
     for (const img of images) selectedImageUrls.add(img.url);
   }
 
@@ -2505,19 +2507,20 @@ gdriveDestSegEl.addEventListener('click', async (e) => {
 
 async function persistGdriveFields() {
   const rawFolder = gdriveFolderInput.value.trim() || 'OpenVDH';
-  const isDriveUrlOrId =
-    /drive\.google\.com/i.test(rawFolder) ||
-    (/^[a-zA-Z0-9_-]{18,64}$/.test(rawFolder) && /[0-9_-]/.test(rawFolder));
+  const extractedId = extractDriveFolderId(rawFolder);
   const res = await sendMessage({
     action: 'SAVE_SETTINGS',
     settings: {
       gdriveClientId: gdriveClientIdInput.value.trim(),
-      gdriveFolderName: isDriveUrlOrId ? (settings.gdriveFolderName || 'OpenVDH') : rawFolder,
-      gdriveFolderId: isDriveUrlOrId ? rawFolder : ''
+      gdriveFolderName: extractedId ? (settings.gdriveFolderName || 'OpenVDH') : rawFolder,
+      gdriveFolderId: extractedId
     }
   });
   if (res.ok && res.settings) {
     settings = res.settings;
+    gdriveStatus.folderId = extractedId;
+    gdriveStatus.folderName = settings.gdriveFolderName || 'OpenVDH';
+    gdriveStatus.folderUrl = extractedId ? `https://drive.google.com/drive/folders/${extractedId}` : '';
   }
 }
 
@@ -2690,6 +2693,7 @@ btnMseExport.addEventListener('click', async () => {
 });
 
 chkGalleryAll.addEventListener('change', () => {
+  gallerySelectionInitialized = true;
   const images = getFilteredGalleryImages();
   selectedImageUrls.clear();
   if (chkGalleryAll.checked) {

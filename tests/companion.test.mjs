@@ -11,6 +11,7 @@ import {
 import {
   scrubSensitiveTokens,
   inferDriveMimeType,
+  ensureDriveFolderPath,
   uploadBlobToGoogleDrive
 } from '../shared/gdrive-client.js';
 
@@ -1886,4 +1887,47 @@ test('host: ping passes { refresh: true } to detectBinariesImpl so newly install
 
   collector.reader.detach();
   await host.shutdown('test');
+});
+
+test('gdrive-client: concurrent ensureDriveFolderPath deduplicates creation and attaches status 401 on create failure', async () => {
+  const origFetch = globalThis.fetch;
+  let searchCalls = 0;
+  let createCalls = 0;
+  let forceCreate401 = false;
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('/drive/v3/files?q=')) {
+      searchCalls++;
+      await new Promise((r) => setTimeout(r, 15));
+      return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    }
+    if (u.includes('/drive/v3/files?fields=id,name') && opts.method === 'POST') {
+      createCalls++;
+      if (forceCreate401) {
+        return new Response('unauthorized', { status: 401 });
+      }
+      return new Response(JSON.stringify({ id: 'fld_dedup_1', name: 'OpenVDH' }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  try {
+    const [a, b] = await Promise.all([
+      ensureDriveFolderPath({ accessToken: 'tok1', baseFolderName: 'OpenVDH_Race' }),
+      ensureDriveFolderPath({ accessToken: 'tok1', baseFolderName: 'OpenVDH_Race' })
+    ]);
+    assert.equal(a.folderId, 'fld_dedup_1');
+    assert.equal(b.folderId, 'fld_dedup_1');
+    assert.equal(searchCalls, 1, 'concurrent lookups share one search request');
+    assert.equal(createCalls, 1, 'concurrent lookups create only one Drive folder');
+
+    forceCreate401 = true;
+    await assert.rejects(
+      ensureDriveFolderPath({ accessToken: 'tok_expired', baseFolderName: 'OpenVDH_401' }),
+      (err) => err?.status === 401
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

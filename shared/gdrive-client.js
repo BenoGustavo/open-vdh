@@ -317,57 +317,81 @@ function escapeDriveQueryValue(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+const inFlightFolderLookups = new Map();
+
 async function findOrCreateSingleFolder(accessToken, folderName, parentId = 'root') {
   const cleanName = String(folderName || '').trim();
   if (!cleanName) return parentId === 'root' ? '' : parentId;
 
-  const parentClause = parentId ? ` and '${escapeDriveQueryValue(parentId)}' in parents` : '';
-  const q = `mimeType = 'application/vnd.google-apps.folder' and name = '${escapeDriveQueryValue(cleanName)}' and trashed = false${parentClause}`;
+  const dedupeKey = `${parentId || 'root'}\0${cleanName}`;
+  const existingPromise = inFlightFolderLookups.get(dedupeKey);
+  if (existingPromise) return existingPromise;
 
-  const searchRes = await fetch(
-    `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1&spaces=drive`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` }
+  const promise = (async () => {
+    const parentClause = parentId ? ` and '${escapeDriveQueryValue(parentId)}' in parents` : '';
+    const q = `mimeType = 'application/vnd.google-apps.folder' and name = '${escapeDriveQueryValue(cleanName)}' and trashed = false${parentClause}`;
+
+    const searchRes = await fetch(
+      `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1&spaces=drive`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      }
+    );
+
+    if (searchRes.status === 401) {
+      const err = new Error('Token do Google Drive expirado (401).');
+      err.status = 401;
+      throw err;
     }
-  );
+    if (!searchRes.ok) {
+      const err = new Error(`Erro ao consultar pasta no Google Drive (HTTP ${searchRes.status}).`);
+      err.status = searchRes.status;
+      throw err;
+    }
 
-  if (searchRes.status === 401) {
-    const err = new Error('Token do Google Drive expirado (401).');
-    err.status = 401;
-    throw err;
-  }
-  if (!searchRes.ok) {
-    throw new Error(`Erro ao consultar pasta no Google Drive (HTTP ${searchRes.status}).`);
-  }
+    const searchData = await searchRes.json();
+    if (Array.isArray(searchData.files) && searchData.files.length > 0) {
+      return searchData.files[0].id;
+    }
 
-  const searchData = await searchRes.json();
-  if (Array.isArray(searchData.files) && searchData.files.length > 0) {
-    return searchData.files[0].id;
-  }
+    // Folder doesn't exist yet -> create it
+    const meta = {
+      name: cleanName,
+      mimeType: 'application/vnd.google-apps.folder'
+    };
+    if (parentId && parentId !== 'root') {
+      meta.parents = [parentId];
+    }
 
-  // Folder doesn't exist yet -> create it
-  const meta = {
-    name: cleanName,
-    mimeType: 'application/vnd.google-apps.folder'
-  };
-  if (parentId && parentId !== 'root') {
-    meta.parents = [parentId];
-  }
+    const createRes = await fetch(`${DRIVE_API_BASE}/files?fields=id,name`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8'
+      },
+      body: JSON.stringify(meta)
+    });
 
-  const createRes = await fetch(`${DRIVE_API_BASE}/files?fields=id,name`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json; charset=UTF-8'
-    },
-    body: JSON.stringify(meta)
+    if (createRes.status === 401) {
+      const err = new Error('Token do Google Drive expirado (401).');
+      err.status = 401;
+      throw err;
+    }
+    if (!createRes.ok) {
+      const err = new Error(`Erro ao criar pasta "${cleanName}" no Google Drive (HTTP ${createRes.status}).`);
+      err.status = createRes.status;
+      throw err;
+    }
+    const created = await createRes.json();
+    return created.id;
+  })().finally(() => {
+    if (inFlightFolderLookups.get(dedupeKey) === promise) {
+      inFlightFolderLookups.delete(dedupeKey);
+    }
   });
 
-  if (!createRes.ok) {
-    throw new Error(`Erro ao criar pasta "${cleanName}" no Google Drive (HTTP ${createRes.status}).`);
-  }
-  const created = await createRes.json();
-  return created.id;
+  inFlightFolderLookups.set(dedupeKey, promise);
+  return promise;
 }
 
 /**
