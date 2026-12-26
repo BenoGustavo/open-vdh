@@ -627,10 +627,20 @@ export function detectMediaSignature(bytes, contentType = '') {
     return { isHtml: false, isHls: false, isDash: false, isBinaryMedia: true, isImage: true, ext: 'bmp', mime: 'image/bmp' };
   }
 
-  // MP3 (ID3 tag or MPEG sync frame)
+  // MP3 (ID3 tag or valid MPEG Layer III frame sync — rejects UTF-16LE BOM 0xFF 0xFE & ADTS 0xFF 0xF1/0xF9)
+  const isValidMp3Sync =
+    u8.byteLength >= 4 &&
+    u8[0] === 0xff &&
+    (u8[1] & 0xe0) === 0xe0 &&
+    (u8[1] & 0x18) !== 0x08 &&
+    (u8[1] & 0x06) === 0x02 &&
+    (u8[2] & 0xf0) !== 0x00 &&
+    (u8[2] & 0xf0) !== 0xf0 &&
+    (u8[2] & 0x0c) !== 0x0c &&
+    !mime.startsWith('text/');
   if (
     (u8.byteLength >= 3 && u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) ||
-    (u8.byteLength >= 2 && u8[0] === 0xff && (u8[1] & 0xe0) === 0xe0 && !mime.startsWith('text/'))
+    isValidMp3Sync
   ) {
     return { isHtml: false, isHls: false, isDash: false, isBinaryMedia: true, isImage: false, ext: 'mp3', mime: 'audio/mpeg' };
   }

@@ -356,6 +356,49 @@ async function downloadStreamToBlob({
  * (beats Sec-Fetch-Site: same-origin, SameSite=Strict/Lax cookies & Cloudflare 403 while still
  * verifying magic bytes and packing into 1 single ZIP!).
  */
+function concatHeadChunks(chunkList, maxBytes = 512) {
+  let total = 0;
+  for (const c of chunkList) total += c.byteLength;
+  const out = new Uint8Array(Math.min(total, maxBytes));
+  let offset = 0;
+  for (const c of chunkList) {
+    const take = Math.min(c.byteLength, out.byteLength - offset);
+    out.set(c.subarray(0, take), offset);
+    offset += take;
+    if (offset >= out.byteLength) break;
+  }
+  return out;
+}
+
+function validateMediaHead(headBytes, respMime, expectImage, finalUrl, viaPage = false) {
+  const sig = detectMediaSignature(headBytes, respMime);
+  if (sig.isHtml) {
+    throw new Error(
+      viaPage
+        ? 'Servidor retornou página HTML em vez de mídia binária (mesmo na aba de origem).'
+        : 'Servidor retornou página HTML em vez de mídia binária (hotlink/Cloudflare ou URL de player).'
+    );
+  }
+  if (sig.isHls || sig.isDash) {
+    return {
+      sig,
+      redirect: {
+        redirectedToStream: true,
+        streamType: sig.isDash ? 'dash' : 'hls',
+        streamUrl: finalUrl,
+        ext: sig.ext
+      }
+    };
+  }
+  if (expectImage && !sig.isImage) {
+    throw new Error('Conteúdo retornado não é uma imagem válida.');
+  }
+  if (!expectImage && !sig.isBinaryMedia) {
+    throw new Error('Conteúdo retornado não é um arquivo de vídeo/áudio válido.');
+  }
+  return { sig, redirect: null };
+}
+
 async function downloadViaPageStreamToBlob({
   item,
   finalUrl,
@@ -427,33 +470,22 @@ async function downloadViaPageStreamToBlob({
           const u8 = base64ToUint8Array(msg.b64);
           if (u8.byteLength === 0) return;
 
-          if (!verifiedSig) {
-            verifiedSig = detectMediaSignature(u8, respMime);
-            if (verifiedSig.isHtml) {
-              finish(new Error('Servidor retornou página HTML em vez de mídia binária (mesmo na aba de origem).'));
-              return;
-            }
-            if (verifiedSig.isHls || verifiedSig.isDash) {
-              finish(null, {
-                redirectedToStream: true,
-                streamType: verifiedSig.isDash ? 'dash' : 'hls',
-                streamUrl: resolvedFinalUrl,
-                ext: verifiedSig.ext
-              });
-              return;
-            }
-            if (expectImage && !verifiedSig.isImage) {
-              finish(new Error('Conteúdo retornado não é uma imagem válida.'));
-              return;
-            }
-            if (!expectImage && !verifiedSig.isBinaryMedia) {
-              finish(new Error('Conteúdo retornado não é um arquivo de vídeo/áudio válido.'));
+          chunks.push(u8);
+          downloadedBytes += u8.byteLength;
+
+          if (!verifiedSig && downloadedBytes >= 512) {
+            try {
+              const check = validateMediaHead(concatHeadChunks(chunks), respMime, expectImage, resolvedFinalUrl, true);
+              verifiedSig = check.sig;
+              if (check.redirect) {
+                finish(null, check.redirect);
+                return;
+              }
+            } catch (err) {
+              finish(err);
               return;
             }
           }
-
-          chunks.push(u8);
-          downloadedBytes += u8.byteLength;
 
           const now = Date.now();
           if (now - lastEmit >= 160) {
@@ -473,6 +505,19 @@ async function downloadViaPageStreamToBlob({
           if (downloadedBytes === 0) {
             finish(new Error('Arquivo vazio (0 bytes).'));
             return;
+          }
+          if (!verifiedSig) {
+            try {
+              const check = validateMediaHead(concatHeadChunks(chunks), respMime, expectImage, resolvedFinalUrl, true);
+              verifiedSig = check.sig;
+              if (check.redirect) {
+                finish(null, check.redirect);
+                return;
+              }
+            } catch (err) {
+              finish(err);
+              return;
+            }
           }
           const finalExt = verifiedSig?.ext || item.ext || (expectImage ? 'jpg' : 'mp4');
           const finalMime = verifiedSig?.mime || (expectImage ? 'image/jpeg' : 'video/mp4');
@@ -573,33 +618,22 @@ async function downloadDirectMediaToBlob({
       if (done) break;
       if (!value || value.byteLength === 0) continue;
 
-      if (!verifiedSig) {
-        verifiedSig = detectMediaSignature(value, respMime);
-        if (verifiedSig.isHtml) {
-          try { await reader.cancel(); } catch { /* ignore */ }
-          throw new Error('Servidor retornou página HTML em vez de mídia binária (hotlink/Cloudflare ou URL de player).');
-        }
-        if (verifiedSig.isHls || verifiedSig.isDash) {
-          try { await reader.cancel(); } catch { /* ignore */ }
-          return {
-            redirectedToStream: true,
-            streamType: verifiedSig.isDash ? 'dash' : 'hls',
-            streamUrl: response.url || targetUrl,
-            ext: verifiedSig.ext
-          };
-        }
-        if (expectImage && !verifiedSig.isImage) {
-          try { await reader.cancel(); } catch { /* ignore */ }
-          throw new Error('Conteúdo retornado não é uma imagem válida.');
-        }
-        if (!expectImage && !verifiedSig.isBinaryMedia) {
-          try { await reader.cancel(); } catch { /* ignore */ }
-          throw new Error('Conteúdo retornado não é um arquivo de vídeo/áudio válido.');
-        }
-      }
-
       chunks.push(value);
       downloadedBytes += value.byteLength;
+
+      if (!verifiedSig && downloadedBytes >= 512) {
+        try {
+          const check = validateMediaHead(concatHeadChunks(chunks), respMime, expectImage, response.url || targetUrl, false);
+          verifiedSig = check.sig;
+          if (check.redirect) {
+            try { await reader.cancel(); } catch { /* ignore */ }
+            return check.redirect;
+          }
+        } catch (err) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw err;
+        }
+      }
 
       const now = Date.now();
       if (now - lastEmit >= 160) {
@@ -616,6 +650,12 @@ async function downloadDirectMediaToBlob({
 
     if (downloadedBytes === 0) {
       throw new Error('Arquivo vazio (0 bytes).');
+    }
+
+    if (!verifiedSig) {
+      const check = validateMediaHead(concatHeadChunks(chunks), respMime, expectImage, response.url || targetUrl, false);
+      verifiedSig = check.sig;
+      if (check.redirect) return check.redirect;
     }
 
     const finalExt = verifiedSig?.ext || item.ext || (expectImage ? 'jpg' : 'mp4');

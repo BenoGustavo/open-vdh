@@ -948,6 +948,11 @@ s1.ts
       // Disguised DASH manifest
       const dashBytes = new TextEncoder().encode('<?xml version="1.0"?><MPD type="static"></MPD>');
       assertEq(detectMediaSignature(dashBytes, 'application/octet-stream').isDash, true, 'detects disguised DASH');
+
+      // Reject UTF-16LE BOM (FF FE) and raw AAC ADTS (FF F1) as MP3, while accepting genuine MPEG-1 Layer III (FF FB 90 00)
+      assertEq(detectMediaSignature(new Uint8Array([0xff, 0xfe, 0x20, 0x00]), 'application/octet-stream').isBinaryMedia, false, 'UTF-16LE BOM not misclassified as MP3');
+      assertEq(detectMediaSignature(new Uint8Array([0xff, 0xf1, 0x50, 0x80]), 'application/octet-stream').ext, '', 'ADTS frame not misclassified as MP3');
+      assertEq(detectMediaSignature(new Uint8Array([0xff, 0xfb, 0x90, 0x00]), 'application/octet-stream').ext, 'mp3', 'valid MPEG-1 Layer III recognized as MP3');
     });
 
     await test('zip-builder: standard IEEE CRC-32 check vector, UTF-8 names, deduplication & valid PKZIP structure', async () => {
@@ -959,18 +964,22 @@ s1.ts
       const n2 = await zip.addEntry('foto.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
       const n3 = await zip.addEntry('foto.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x11]));
       const n4 = await zip.addEntry('legenda.srt', '1\n00:00:01,000 --> 00:00:03,000\nOlá!\n');
+      const n5 = await zip.addEntry('../../etc/passwd', new Uint8Array([1, 2, 3]));
+      const n6 = await zip.addEntry('....//evil/../out.mp4', new Uint8Array([4, 5, 6]));
 
       assertEq(n1, 'Episódio 01 - Ação.mp4', 'preserves UTF-8 Portuguese filename');
       assertEq(n2, 'foto.jpg', 'first duplicate keeps name');
       assertEq(n3, 'foto (2).jpg', 'second duplicate auto-suffixed');
-      assertEq(zip.entryCount, 4, '4 entries added');
+      assertEq(n5, 'etc/passwd', 'strips leading .. traversal segments');
+      assertEq(n6, '..../evil/out.mp4', 'neutralizes nested .. traversal without Zip Slip');
+      assertEq(zip.entryCount, 6, '6 entries added');
 
       const zipBlob = zip.buildBlob();
       const zipU8 = new Uint8Array(await zipBlob.arrayBuffer());
       const dv = new DataView(zipU8.buffer);
       assertEq(dv.getUint32(0, true), 0x04034b50, 'starts with PKZIP Local File Header');
       assertEq(dv.getUint32(zipU8.byteLength - 22, true), 0x06054b50, 'ends with PKZIP EOCD record');
-      assertEq(dv.getUint16(zipU8.byteLength - 12, true), 4, 'EOCD records 4 entries');
+      assertEq(dv.getUint16(zipU8.byteLength - 12, true), 6, 'EOCD records 6 entries');
     });
 
     await test('page-crawler: extracts HTML, JSON-LD, escaped JS script M3U8/MPD, subtitles, srcset images & quality picker', () => {

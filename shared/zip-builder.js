@@ -66,13 +66,13 @@ function writeU64LE(view, offset, value) {
 }
 
 function normalizeZipPath(rawName) {
-  const cleaned = String(rawName || 'arquivo.bin')
+  const segments = String(rawName || 'arquivo.bin')
     .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/\.\.\//g, '')
     .replace(/[\x00-\x1f\x7f]/g, '')
-    .trim();
-  return cleaned || 'arquivo.bin';
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg && seg !== '.' && seg !== '..' && !/^[a-zA-Z]:$/.test(seg));
+  return segments.join('/') || 'arquivo.bin';
 }
 
 export class ZipBuilder {
