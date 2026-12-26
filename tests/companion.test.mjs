@@ -1229,9 +1229,8 @@ if (args.includes('--dump-single-json')) {
     subtitles,
     automatic_captions: {}
   };
-  process.stdout.write(JSON.stringify(payload));
-  process.exit(0);
-}
+  process.stdout.write(JSON.stringify(payload), () => process.exit(0));
+} else {
 
 const outTemplate = argVal('-o');
 const outDir = path.dirname(outTemplate);
@@ -1265,6 +1264,7 @@ if (url.includes('sleep-forever')) {
   process.stderr.write('OVDH_PP|Merger|started\\n');
   process.stdout.write('OVDH_FILE|' + mediaPath + '\\n');
   setTimeout(() => process.exit(0), url.includes('slow-dl') ? 250 : 20);
+}
 }
 `;
 
@@ -1608,9 +1608,11 @@ test('setup: validateExtensionId, OS targets, manifest merge, and launcher escap
   assert.equal(macTargets.length, 4);
   assert.equal(macTargets.some((t) => t.path.includes('Microsoft Edge')), true);
 
-  const linTargets = getBrowserHostTargets('linux', '/home/alice');
+  const linTargets = getBrowserHostTargets('linux', '/home/alice', {});
   assert.equal(linTargets.length, 4);
   assert.equal(linTargets.every((t) => t.path.startsWith('/home/alice/.config/')), true);
+  const linXdgTargets = getBrowserHostTargets('linux', '/home/alice', { XDG_CONFIG_HOME: '/custom/cfg' });
+  assert.equal(linXdgTargets.every((t) => t.path.startsWith('/custom/cfg/')), true);
 
   const m1 = mergeHostManifest(null, idA, '/path/companion-host.sh');
   assert.deepEqual(m1.allowed_origins, [`chrome-extension://${idA}/`]);
