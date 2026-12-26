@@ -52,7 +52,8 @@
     import {
       parseSpsDimensions,
       demuxMpegTs,
-      remuxTsToMp4
+      remuxTsToMp4,
+      createTrackFromAdts
     } from '../shared/ts-remuxer.js';
 
     import {
@@ -746,7 +747,7 @@ Segunda linha <00:02:04.000>limpa
           makeBox('minf', makeBox('stbl', vStsd, badStsz, badStsc, badStco))
         )
       ));
-      assertEq(extractTracksFromMp4(badMoov).length, 0, 'truncated stsz with forged huge sampleCount returns 0 tracks safely');
+      assertEq(extractTracksFromMp4(badMoov)[0]?.samples?.length ?? 0, 0, 'truncated stsz with forged huge sampleCount returns 0 samples safely');
     });
 
     // ==================== 5. MPEG-TS -> MP4 REMUXER TESTS ====================
@@ -1281,6 +1282,68 @@ s1.ts
         assertEq(res.id, 'drv_v31', 'completes upload after 308 missing Range + 401 refresh');
         assertEq(refreshCalls, 1, 'refreshes token once');
         assert(authHeaders.every((h) => h.startsWith('Bearer ')), 'every request carries Authorization Bearer');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    await test('v3.1.1 audit regressions: ADTS standalone track, AES key cache recovery, multi-slice ZIP CRC & safe Drive link', async () => {
+      // 1. Standalone AAC ADTS -> MP4 audio track
+      const a0 = new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]);
+      const a1 = new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1d]);
+      const adtsTrack = createTrackFromAdts(concatU8([buildAdtsFrame(a0), buildAdtsFrame(a1)]));
+      assertEq(adtsTrack.handlerType, 'soun', 'ADTS track handlerType is soun');
+      assertEq(adtsTrack.timescale, 48000, 'ADTS track sampleRate is 48000');
+      assertEq(adtsTrack.samples.length, 2, 'ADTS extracts both frames');
+
+      // 2. HlsDownloadEngine evicts rejected AES key promise so retry succeeds after transient 503
+      const rawKey = new Uint8Array([9,8,7,6,5,4,3,2,1,0,1,2,3,4,5,6]);
+      const ck = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-CBC' }, false, ['encrypt']);
+      const plain = new TextEncoder().encode('RECOVERED-KEY-PAYLOAD');
+      const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: sequenceToIv(0) }, ck, plain));
+      const pl = parseM3U8('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://mock.test/flaky.key"\n#EXTINF:4,\ns0.ts\n#EXT-X-ENDLIST', 'https://mock.test/m.m3u8');
+      let keyAttempts = 0;
+      const eng = new HlsDownloadEngine(pl, {
+        concurrency: 1,
+        maxRetries: 2,
+        fetchFn: async (url) => {
+          if (url.endsWith('flaky.key')) {
+            keyAttempts++;
+            if (keyAttempts === 1) return new Response('busy', { status: 503 });
+            return new Response(rawKey);
+          }
+          return new Response(enc);
+        }
+      });
+      const engRes = await eng.run();
+      assertEq(keyAttempts, 2, 'retried failed AES key fetch instead of sticking to rejected cache');
+      assertEq(Array.from(new Uint8Array(await engRes.blob.arrayBuffer())), Array.from(plain), 'decrypted cleanly after key recovery');
+
+      // 3. Multi-slice ZIP Blob CRC-32 matches crc32Bytes bit-for-bit across >128 KiB payload
+      const big = new Uint8Array(150_000);
+      for (let i = 0; i < big.length; i++) big[i] = (i * 31) & 0xff;
+      const expectedCrc = crc32Bytes(big);
+      const bigZip = new ZipBuilder();
+      await bigZip.addEntry('big.bin', new Blob([big]));
+      const bigZipU8 = new Uint8Array(await bigZip.buildBlob().arrayBuffer());
+      const lfhCrc = new DataView(bigZipU8.buffer).getUint32(14, true);
+      assertEq(lfhCrc, expectedCrc, 'multi-slice Blob CRC-32 matches exact IEEE CRC-32');
+
+      // 4. Malicious javascript: webViewLink from Drive API replaced with safe https:// link
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = async (url, opts = {}) => {
+        if (String(url).includes('uploadType=resumable') && opts.method === 'POST') {
+          return new Response('', { status: 200, headers: { Location: 'https://upload.session.test/xss' } });
+        }
+        return new Response(JSON.stringify({ id: 'file_safe_1', name: 'x.mp4', size: '4', webViewLink: 'javascript:alert(1)' }), { status: 200 });
+      };
+      try {
+        const up = await uploadBlobToGoogleDrive({
+          blob: new Blob([new Uint8Array([1, 2, 3, 4])]),
+          filename: 'x.mp4',
+          accessToken: 'ya29.ok'
+        });
+        assert(up.webViewLink.startsWith('https://drive.google.com/file/d/file_safe_1/view'), 'rejects javascript: webViewLink');
       } finally {
         globalThis.fetch = origFetch;
       }

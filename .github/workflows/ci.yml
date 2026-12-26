@@ -66,7 +66,7 @@ jobs:
       - name: Run Companion App Node.js test suite
         run: node --test tests/companion.test.mjs
 
-      - name: Run 17-case automated suite in Headless Chrome
+      - name: Run automated suite in Headless Chrome
         run: |
           export CHROME_BIN="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
           echo "Using browser: $CHROME_BIN"
@@ -156,7 +156,7 @@ jobs:
                   if (/TEST_SUMMARY:\s*\d+\/\d+\s+PASSED,\s*\d+\s+FAILED/.test(txt)) {
                     console.log(txt);
                     const m = txt.match(/TEST_SUMMARY:\s*(\d+)\/(\d+)\s+PASSED,\s*(\d+)\s+FAILED/);
-                    if (!m || Number(m[3]) !== 0 || Number(m[1]) !== 17 || Number(m[2]) !== 17) {
+                    if (!m || Number(m[3]) !== 0 || Number(m[2]) === 0 || Number(m[1]) !== Number(m[2])) {
                       process.exitCode = 1;
                     }
                     return;
