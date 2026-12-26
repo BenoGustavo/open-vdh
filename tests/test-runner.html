@@ -788,6 +788,20 @@ s1.ts
       assertEq(keyFetches, 1, 'key cached');
       const out = new Uint8Array(await res.blob.arrayBuffer());
       assertEq(Array.from(out), Array.from(concatU8(plaintexts)), 'decrypted byte-exact');
+
+      // When 0 segments succeed, must reject instead of returning a 0-byte file
+      const failPlaylist = parseM3U8('#EXTM3U\n#EXTINF:4,\nfail0.ts\n#EXT-X-ENDLIST', 'https://mock.test/f.m3u8');
+      let writerAborted = false;
+      const failEngine = new HlsDownloadEngine(failPlaylist, {
+        concurrency: 1,
+        maxRetries: 0,
+        streamWriter: { write: async () => {}, close: async () => {}, abort: async () => { writerAborted = true; } },
+        fetchFn: async () => new Response('fail', { status: 500 })
+      });
+      let zeroSegRejected = false;
+      try { await failEngine.run(); } catch (err) { zeroSegRejected = /Nenhum segmento/i.test(err?.message || ''); }
+      assertEq(zeroSegRejected, true, 'rejects when 0 segments succeed');
+      assertEq(writerAborted, true, 'aborts streamWriter when 0 segments succeed');
     });
 
     await test('DualTrackDownloadJob: downloads separate DASH/HLS video+audio & auto-muxes into one MP4', async () => {

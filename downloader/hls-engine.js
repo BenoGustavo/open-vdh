@@ -508,6 +508,10 @@ export class HlsDownloadEngine {
       const workerCount = Math.min(this.concurrency, segments.length);
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
+      if (this.completedCount === 0) {
+        throw new Error('Nenhum segmento pôde ser baixado.');
+      }
+
       if (this.streamWriter) {
         await this.enqueueStreamFlush();
         await this.streamWriter.close();
