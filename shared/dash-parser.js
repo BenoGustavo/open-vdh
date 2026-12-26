@@ -116,15 +116,23 @@ function parseDashRange(rangeStr) {
 }
 
 /**
- * Merges parent (AdaptationSet/Period) and child (Representation) SegmentTemplate attributes.
+ * Merges SegmentTemplate attributes across Period -> AdaptationSet -> Representation (lowest wins).
  */
-function mergeSegmentTemplates(parentTpl, childTpl) {
-  if (!parentTpl && !childTpl) return null;
-  const getAttr = (name) => childTpl?.getAttribute(name) ?? parentTpl?.getAttribute(name) ?? null;
-  const timeline =
-    firstDirectChild(childTpl, 'SegmentTimeline') ||
-    firstDirectChild(parentTpl, 'SegmentTimeline') ||
-    null;
+function mergeSegmentTemplates(...tplEls) {
+  const present = tplEls.filter(Boolean);
+  if (present.length === 0) return null;
+  const getAttr = (name) => {
+    for (let i = present.length - 1; i >= 0; i--) {
+      const val = present[i].getAttribute(name);
+      if (val !== null) return val;
+    }
+    return null;
+  };
+  let timeline = null;
+  for (let i = present.length - 1; i >= 0; i--) {
+    timeline = firstDirectChild(present[i], 'SegmentTimeline');
+    if (timeline) break;
+  }
 
   return {
     media: getAttr('media'),
@@ -150,9 +158,9 @@ function buildRepresentationSegments({
   bandwidth
 }) {
   const periodTpl = firstDirectChild(periodEl, 'SegmentTemplate');
-  const adaptTpl = firstDirectChild(adaptEl, 'SegmentTemplate') || periodTpl;
+  const adaptTpl = firstDirectChild(adaptEl, 'SegmentTemplate');
   const repTpl = firstDirectChild(repEl, 'SegmentTemplate');
-  const tpl = mergeSegmentTemplates(adaptTpl, repTpl);
+  const tpl = mergeSegmentTemplates(periodTpl, adaptTpl, repTpl);
 
   const varsBase = { representationId, bandwidth };
 
@@ -173,6 +181,13 @@ function buildRepresentationSegments({
       let currentTime = 0;
       let segNumber = tpl.startNumber;
       const periodTicks = periodDuration > 0 ? Math.round(periodDuration * tpl.timescale) : 0;
+      const firstTAttr = sElements[0]?.getAttribute('t');
+      const timelineOrigin =
+        tpl.presentationTimeOffset > 0
+          ? tpl.presentationTimeOffset
+          : firstTAttr !== null && firstTAttr !== ''
+            ? (Number(firstTAttr) || 0)
+            : 0;
 
       for (let i = 0; i < sElements.length; i++) {
         const sEl = sElements[i];
@@ -185,9 +200,9 @@ function buildRepresentationSegments({
 
         let repeat = Number(sEl.getAttribute('r')) || 0;
         if (repeat < 0) {
-          // r="-1" means repeat until next S@t or end of Period
+          // r="-1" means repeat until next S@t or end of Period (offset by PTO / initial S@t)
           const nextTAttr = i + 1 < sElements.length ? sElements[i + 1].getAttribute('t') : null;
-          const endTick = nextTAttr ? Number(nextTAttr) : periodTicks;
+          const endTick = nextTAttr ? Number(nextTAttr) : (periodTicks > 0 ? timelineOrigin + periodTicks : 0);
           if (endTick > currentTime) {
             repeat = Math.max(0, Math.ceil((endTick - currentTime) / d) - 1);
           } else {

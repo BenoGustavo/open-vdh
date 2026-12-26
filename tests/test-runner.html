@@ -630,6 +630,24 @@ seg.m4s
       assertEq(parsedStatic.hasDrm, true, 'Widevine DRM detected');
       assertEq(parsedStatic.drmMethods[0], 'Widevine', 'friendly DRM label');
       assertEq(parsedStatic.videoTracks[0].playlist.segments[0].uri, 'https://v.redd.it/abc123/DASH_720.mp4', 'BaseURL single-file resolved');
+
+      // 3-level SegmentTemplate inheritance (Period -> AdaptationSet -> Representation) + shifted presentationTimeOffset with r="-1"
+      const mpd3Level = `<?xml version="1.0"?>
+<MPD type="static" mediaPresentationDuration="PT12S">
+  <Period duration="PT12S">
+    <SegmentTemplate timescale="1000" initialization="init_$RepresentationID$.mp4" presentationTimeOffset="100000" />
+    <AdaptationSet mimeType="video/mp4">
+      <SegmentTemplate media="seg_$RepresentationID$_$Time$.m4s">
+        <SegmentTimeline><S t="100000" d="4000" r="-1" /></SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="1080" width="1920" height="1080" bandwidth="5000000" />
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+      const parsed3 = parseMPD(mpd3Level, 'https://cdn.test/dash/manifest.mpd');
+      assertEq(parsed3.videoTracks[0].playlist.initSegment.uri, 'https://cdn.test/dash/init_1080.mp4', 'inherits initialization from Period SegmentTemplate');
+      assertEq(parsed3.videoTracks[0].playlist.segments.length, 3, 'expands r="-1" relative to presentationTimeOffset');
+      assertEq(parsed3.videoTracks[0].playlist.segments[2].uri, 'https://cdn.test/dash/seg_1080_108000.m4s', 'computes shifted $Time$ cleanly');
     });
 
     // ==================== 3. SUBTITLES VTT -> SRT TESTS ====================
@@ -713,6 +731,22 @@ Segunda linha <00:02:04.000>limpa
       assertEq(reExtracted.length, 2, 'classic+classic merge produces 2 tracks');
       assertEq(Array.from(reExtracted[0].samples[0].data), Array.from(vSamples[0].data), 'classic video payload exact');
       assertEq(Array.from(reExtracted[1].samples[0].data), Array.from(aSamples[0].data), 'classic audio payload exact');
+
+      // Malformed truncated stsz declaring huge sampleCount must fail gracefully without RangeError/OOM
+      const badStszBuf = new Uint8Array(8);
+      new DataView(badStszBuf.buffer).setUint32(4, 0x3fffffff);
+      const badStsz = makeFullBox('stsz', 0, 0, badStszBuf);
+      const badStsc = makeFullBox('stsc', 0, 0, new Uint8Array(4));
+      const badStco = makeFullBox('stco', 0, 0, new Uint8Array(4));
+      const badMoov = makeBox('moov', makeBox('trak',
+        makeFullBox('tkhd', 0, 3, new Uint8Array(80)),
+        makeBox('mdia',
+          makeFullBox('mdhd', 0, 0, new Uint8Array(20)),
+          makeFullBox('hdlr', 0, 0, concatU8([new Uint8Array(4), new TextEncoder().encode('vide'), new Uint8Array(13)])),
+          makeBox('minf', makeBox('stbl', vStsd, badStsz, badStsc, badStco))
+        )
+      ));
+      assertEq(extractTracksFromMp4(badMoov).length, 0, 'truncated stsz with forged huge sampleCount returns 0 tracks safely');
     });
 
     // ==================== 5. MPEG-TS -> MP4 REMUXER TESTS ====================

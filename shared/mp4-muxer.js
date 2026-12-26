@@ -212,9 +212,17 @@ function extractClassicStblSamples(u8, stblBox) {
   }
 
   // 1. Sample sizes (stsz)
+  if (stszBox.dataStart + 12 > stszBox.dataEnd) return [];
   const sampleSizeUniform = readU32(u8, stszBox.dataStart + 4);
-  const sampleCount = readU32(u8, stszBox.dataStart + 8);
-  if (sampleCount === 0) return [];
+  const rawSampleCount = readU32(u8, stszBox.dataStart + 8);
+  if (rawSampleCount === 0) return [];
+
+  const maxSamples =
+    sampleSizeUniform === 0
+      ? Math.floor((stszBox.dataEnd - (stszBox.dataStart + 12)) / 4)
+      : Math.floor(u8.byteLength / sampleSizeUniform);
+  if (rawSampleCount > maxSamples) return [];
+  const sampleCount = rawSampleCount;
 
   const sizes = new Uint32Array(sampleCount);
   if (sampleSizeUniform !== 0) {
@@ -227,8 +235,9 @@ function extractClassicStblSamples(u8, stblBox) {
 
   // 2. Sample durations (stts)
   const durations = new Uint32Array(sampleCount);
-  if (sttsBox) {
-    const entryCount = readU32(u8, sttsBox.dataStart + 4);
+  if (sttsBox && sttsBox.dataStart + 8 <= sttsBox.dataEnd) {
+    const maxEntries = Math.floor((sttsBox.dataEnd - (sttsBox.dataStart + 8)) / 8);
+    const entryCount = Math.min(readU32(u8, sttsBox.dataStart + 4), maxEntries);
     let idx = 0;
     for (let i = 0; i < entryCount && idx < sampleCount; i++) {
       const count = readU32(u8, sttsBox.dataStart + 8 + i * 8);
@@ -241,9 +250,10 @@ function extractClassicStblSamples(u8, stblBox) {
 
   // 3. Composition time offsets (ctts)
   const ctsOffsets = new Int32Array(sampleCount);
-  if (cttsBox) {
+  if (cttsBox && cttsBox.dataStart + 8 <= cttsBox.dataEnd) {
     const cttsVer = u8[cttsBox.dataStart];
-    const entryCount = readU32(u8, cttsBox.dataStart + 4);
+    const maxEntries = Math.floor((cttsBox.dataEnd - (cttsBox.dataStart + 8)) / 8);
+    const entryCount = Math.min(readU32(u8, cttsBox.dataStart + 4), maxEntries);
     let idx = 0;
     for (let i = 0; i < entryCount && idx < sampleCount; i++) {
       const count = readU32(u8, cttsBox.dataStart + 8 + i * 8);
@@ -259,24 +269,27 @@ function extractClassicStblSamples(u8, stblBox) {
 
   // 4. Sync samples / keyframes (stss)
   let syncSet = null;
-  if (stssBox) {
+  if (stssBox && stssBox.dataStart + 8 <= stssBox.dataEnd) {
     syncSet = new Set();
-    const entryCount = readU32(u8, stssBox.dataStart + 4);
+    const maxEntries = Math.floor((stssBox.dataEnd - (stssBox.dataStart + 8)) / 4);
+    const entryCount = Math.min(readU32(u8, stssBox.dataStart + 4), maxEntries);
     for (let i = 0; i < entryCount; i++) {
       syncSet.add(readU32(u8, stssBox.dataStart + 8 + i * 4) - 1); // 0-based
     }
   }
 
   // 5. Chunk offsets (stco or co64)
-  let chunkOffsets;
-  if (co64Box) {
-    const chunkCount = readU32(u8, co64Box.dataStart + 4);
+  let chunkOffsets = [];
+  if (co64Box && co64Box.dataStart + 8 <= co64Box.dataEnd) {
+    const maxChunks = Math.floor((co64Box.dataEnd - (co64Box.dataStart + 8)) / 8);
+    const chunkCount = Math.min(readU32(u8, co64Box.dataStart + 4), maxChunks);
     chunkOffsets = new Array(chunkCount);
     for (let i = 0; i < chunkCount; i++) {
       chunkOffsets[i] = readU64(u8, co64Box.dataStart + 8 + i * 8);
     }
-  } else {
-    const chunkCount = readU32(u8, stcoBox.dataStart + 4);
+  } else if (stcoBox && stcoBox.dataStart + 8 <= stcoBox.dataEnd) {
+    const maxChunks = Math.floor((stcoBox.dataEnd - (stcoBox.dataStart + 8)) / 4);
+    const chunkCount = Math.min(readU32(u8, stcoBox.dataStart + 4), maxChunks);
     chunkOffsets = new Array(chunkCount);
     for (let i = 0; i < chunkCount; i++) {
       chunkOffsets[i] = readU32(u8, stcoBox.dataStart + 8 + i * 4);
@@ -284,7 +297,9 @@ function extractClassicStblSamples(u8, stblBox) {
   }
 
   // 6. Sample-to-chunk mapping (stsc)
-  const stscCount = readU32(u8, stscBox.dataStart + 4);
+  if (stscBox.dataStart + 8 > stscBox.dataEnd) return [];
+  const maxStsc = Math.floor((stscBox.dataEnd - (stscBox.dataStart + 8)) / 12);
+  const stscCount = Math.min(readU32(u8, stscBox.dataStart + 4), maxStsc);
   const stscEntries = [];
   for (let i = 0; i < stscCount; i++) {
     stscEntries.push({
@@ -295,16 +310,17 @@ function extractClassicStblSamples(u8, stblBox) {
 
   const samples = [];
   let sampleIdx = 0;
+  let stscIdx = 0;
 
   for (let c = 0; c < chunkOffsets.length && sampleIdx < sampleCount; c++) {
     const chunkNum1Based = c + 1;
-    let spc = 1;
-    for (let e = stscEntries.length - 1; e >= 0; e--) {
-      if (chunkNum1Based >= stscEntries[e].firstChunk) {
-        spc = stscEntries[e].samplesPerChunk;
-        break;
-      }
+    while (stscIdx + 1 < stscEntries.length && chunkNum1Based >= stscEntries[stscIdx + 1].firstChunk) {
+      stscIdx++;
     }
+    const spc =
+      stscEntries.length > 0 && chunkNum1Based >= stscEntries[stscIdx].firstChunk
+        ? stscEntries[stscIdx].samplesPerChunk
+        : 1;
 
     let cursor = chunkOffsets[c];
     for (let s = 0; s < spc && sampleIdx < sampleCount; s++) {
