@@ -840,6 +840,10 @@ s1.ts
         authorization: 'Bearer tok123'
       });
       assertEq(rid, allocateRuleId(9), 'deterministic ruleId');
+      const tab5002 = allocateRuleId(5002);
+      const dynId = allocateRuleId();
+      assert(tab5002 >= 20000 && tab5002 < 70000, 'tab ruleId stays in 20000..69999');
+      assert(dynId > 100000 && dynId !== tab5002, 'dynamic ruleId lives in disjoint >100000 range');
       const tabRule = calls[0].addRules[0];
       assert(tabRule.condition.resourceTypes.includes('xmlhttprequest'), 'includes xmlhttprequest');
       assertEq(tabRule.action.requestHeaders[0].value, 'https://a.test/Bad: 1', 'sanitized CR/LF');

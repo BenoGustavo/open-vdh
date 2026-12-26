@@ -2,9 +2,13 @@
 // Manages temporary declarativeNetRequest session rules to attach Referer / Origin / Authorization
 // headers and strip chrome-extension:// Origin leaks when fetching protected streams & media.
 
-const RULE_ID_BASE = 20000;
-const RULE_ID_MOD = 50000;
-let nextDynamicCounter = 1;
+const TAB_RULE_ID_BASE = 20000;
+const TAB_RULE_ID_MOD = 50000;
+const DYNAMIC_RULE_ID_BASE = 100000;
+const DYNAMIC_RULE_ID_MOD = 800000;
+// Random starting offset avoids colliding with live session rules after MV3 SW restarts.
+let nextDynamicCounter = Math.floor(Math.random() * 700000) + 1;
+let dynamicCounterSeeded = false;
 
 function sanitizeHeaderValue(value) {
   if (!value || typeof value !== 'string') return '';
@@ -34,14 +38,35 @@ export function collectUniqueDomains(urls) {
 }
 
 /**
- * Generates a positive integer DNR rule ID.
+ * Generates a positive integer DNR rule ID from disjoint tab-seeded (20000..69999)
+ * and dynamic (100001..900000) ranges so tab rules never collide with background rules.
  */
 export function allocateRuleId(seed) {
   if (Number.isInteger(seed) && seed > 0) {
-    return RULE_ID_BASE + (seed % RULE_ID_MOD);
+    return TAB_RULE_ID_BASE + (seed % TAB_RULE_ID_MOD);
   }
-  nextDynamicCounter = (nextDynamicCounter % 45000) + 1;
-  return RULE_ID_BASE + 5000 + nextDynamicCounter;
+  nextDynamicCounter = (nextDynamicCounter % DYNAMIC_RULE_ID_MOD) + 1;
+  return DYNAMIC_RULE_ID_BASE + nextDynamicCounter;
+}
+
+async function seedDynamicCounterFromSession() {
+  if (dynamicCounterSeeded) return;
+  dynamicCounterSeeded = true;
+  if (typeof chrome?.declarativeNetRequest?.getSessionRules !== 'function') return;
+  try {
+    const existing = await chrome.declarativeNetRequest.getSessionRules();
+    let maxOffset = 0;
+    for (const rule of existing || []) {
+      if (rule.id > DYNAMIC_RULE_ID_BASE && rule.id <= DYNAMIC_RULE_ID_BASE + DYNAMIC_RULE_ID_MOD) {
+        maxOffset = Math.max(maxOffset, rule.id - DYNAMIC_RULE_ID_BASE);
+      }
+    }
+    if (maxOffset >= nextDynamicCounter) {
+      nextDynamicCounter = maxOffset;
+    }
+  } catch {
+    // Ignore query failures and rely on random starting offset
+  }
 }
 
 /**
@@ -193,6 +218,7 @@ export async function applyBackgroundHeaderRule(
     condition.requestDomains = domains;
   }
 
+  await seedDynamicCounterFromSession();
   const ruleId = allocateRuleId();
   const rule = {
     id: ruleId,
