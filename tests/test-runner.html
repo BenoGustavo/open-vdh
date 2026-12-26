@@ -747,6 +747,24 @@ Segunda linha <00:02:04.000>limpa
       assertEq(aTrack.timescale, 48000, 'AAC sample rate 48000 Hz');
       assertEq(aTrack.samples.length, 4, '4 ADTS frames stripped & extracted');
       assertEq(Array.from(aTrack.samples[3].data), Array.from(aPayloads[3]), 'raw AAC payload byte-exact');
+
+      // HEVC (0x24) + AAC (0x0F) MPEG-TS must throw instead of silently producing an audio-only MP4
+      const hevcCc = {};
+      const hevcPat = new Uint8Array([0, 0, 0xb0, 0x0d, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0, 0, 0, 0, 0]);
+      const hevcPmt = new Uint8Array([
+        0, 2, 0xb0, 0x17, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0,
+        0x24, 0xe1, 0x00, 0xf0, 0x00, // HEVC -> PID 0x0100
+        0x0f, 0xe1, 0x01, 0xf0, 0x00, // AAC  -> PID 0x0101
+        0, 0, 0, 0
+      ]);
+      const hevcTs = concatU8([
+        packetizeTs(0x0000, hevcPat, hevcCc),
+        packetizeTs(0x1000, hevcPmt, hevcCc),
+        packetizeTs(0x0101, wrapPes(0xc0, 90000, 90000, buildAdtsFrame(aPayloads[0])), hevcCc)
+      ]);
+      let hevcThrown = false;
+      try { remuxTsToMp4(hevcTs); } catch (err) { hevcThrown = /HEVC/i.test(err?.message || ''); }
+      assertEq(hevcThrown, true, 'throws on HEVC+AAC MPEG-TS instead of silently dropping video');
     });
 
     // ==================== 6. UNIFIED ENGINE (AES-128, STREAMING, DUAL-TRACK MUX) ====================

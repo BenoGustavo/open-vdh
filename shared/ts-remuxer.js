@@ -609,6 +609,10 @@ export function demuxMpegTs(inputBytes) {
     }
   }
 
+  if (detectedHevc && !tracks.some((t) => t.handlerType === 'vide')) {
+    throw new Error('Fluxo MPEG-TS usa codec HEVC/H.265 (salve como .ts ou use FFmpeg para remux).');
+  }
+
   return tracks;
 }
 
