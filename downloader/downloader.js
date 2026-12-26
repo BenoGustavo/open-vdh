@@ -68,6 +68,7 @@ const toastEl = document.getElementById('toast');
 
 let currentTabId = null;
 let activeRuleId = null;
+let initialJobOrigin = '';
 let currentOrigin = '';
 let currentDocumentUrl = '';
 let currentInitiator = '';
@@ -116,19 +117,53 @@ async function copyText(text, label) {
   }
 }
 
+function getOriginOf(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+}
+
+function collectScopedUrls(extraUrls = []) {
+  const urls = [];
+  const mainUrl = inputUrl.value.trim();
+  if (mainUrl) urls.push(mainUrl);
+  for (const u of extraUrls || []) {
+    if (u) urls.push(u);
+  }
+  return urls;
+}
+
+function collectPlaylistUrls(...playlists) {
+  const urls = [];
+  if (selectedVariant?.url) urls.push(selectedVariant.url);
+  for (const pl of playlists) {
+    if (!pl) continue;
+    if (pl.initSegment?.uri) urls.push(pl.initSegment.uri);
+    for (const seg of pl.segments || []) {
+      if (seg?.uri) urls.push(seg.uri);
+      if (seg?.key?.uri) urls.push(seg.key.uri);
+      if (seg?.map?.uri) urls.push(seg.map.uri);
+    }
+  }
+  return urls;
+}
+
 async function syncHeaderRule(extraUrls = []) {
   if (activeRuleId) {
     await removeHeaderRule(activeRuleId);
     activeRuleId = null;
   }
   const referer = inputReferer.value.trim();
+  const scopedUrls = collectScopedUrls(extraUrls);
   // Only attach Origin when actually captured; never invent a fake Origin that may trigger HTTP 403
   if (currentTabId !== null && (referer || currentOrigin || currentAuthorization)) {
     activeRuleId = await applyTabHeaderRule(currentTabId, {
       referer,
       origin: currentOrigin,
       authorization: currentAuthorization,
-      urls: extraUrls
+      urls: scopedUrls
     });
   }
 }
@@ -455,6 +490,20 @@ async function analyzeStream({ preselectUrl = '', preselectTrackId = '' } = {}) 
     return false;
   }
 
+  // Clear captured auth/source context when user switches to a different origin so tokens never leak.
+  const nextOrigin = getOriginOf(url);
+  if (nextOrigin && initialJobOrigin && nextOrigin !== initialJobOrigin) {
+    currentAuthorization = '';
+    currentOrigin = '';
+    currentDocumentUrl = '';
+    currentInitiator = '';
+    currentSourceTabId = -1;
+    currentSourceFrameId = 0;
+    initialJobOrigin = nextOrigin;
+  } else if (nextOrigin && !initialJobOrigin) {
+    initialJobOrigin = nextOrigin;
+  }
+
   btnAnalyze.disabled = true;
   masterSection.classList.add('hidden');
   mediaSection.classList.add('hidden');
@@ -468,7 +517,7 @@ async function analyzeStream({ preselectUrl = '', preselectTrackId = '' } = {}) 
   showAlert('Analisando manifesto do stream...', 'info');
 
   try {
-    await syncHeaderRule();
+    await syncHeaderRule([url]);
 
     let text = '';
     let finalUrl = url;
@@ -567,7 +616,7 @@ async function startDownload({ audioOnly = false } = {}) {
   btnAnalyze.disabled = true;
 
   try {
-    await syncHeaderRule();
+    await syncHeaderRule(collectPlaylistUrls(activeVideoPlaylist));
 
     let videoPlaylist = activeVideoPlaylist;
     let audioPlaylist = null;
@@ -584,6 +633,8 @@ async function startDownload({ audioOnly = false } = {}) {
       showAlert('Preparando faixa de áudio para mesclagem automática...', 'info');
       audioPlaylist = await resolveSelectedAudioPlaylist();
     }
+
+    await syncHeaderRule(collectPlaylistUrls(videoPlaylist, audioPlaylist));
 
     let streamWriter = null;
     const rawDiskMode = !audioOnly && !audioPlaylist && chkDiskStream.checked && typeof window.showSaveFilePicker === 'function';
@@ -768,6 +819,7 @@ async function init() {
     const job = stored[key];
     if (job) {
       inputUrl.value = job.url || '';
+      initialJobOrigin = getOriginOf(job.url || '');
       inputTitle.value = job.pageTitle || '';
       inputReferer.value = job.referer || '';
       currentOrigin = job.origin || '';
