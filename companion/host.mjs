@@ -43,7 +43,7 @@ console.log = (...args) => console.error(...args);
 export const MAX_INBOUND_BYTES = 1024 * 1024;
 export const MAX_OUTBOUND_BYTES = 950 * 1024;
 
-const HOST_VERSION = '3.1.0';
+const HOST_VERSION = '3.1.1';
 const MAX_CONCURRENT_DOWNLOADS = 3;
 const MAX_PENDING_PROBES = 16;
 const MAX_CONCURRENT_PROBES = 2;

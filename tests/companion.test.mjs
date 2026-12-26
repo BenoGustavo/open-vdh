@@ -1275,7 +1275,7 @@ test('host subprocess: ping, probe, oversized response cap, video/subtitle/missi
   h.send({ action: 'ping', reqId: 'ping1' });
   const ping = await h.collector.waitFor((m) => m.reqId === 'ping1', 5000, 'ping1');
   assert.equal(ping.ok, true);
-  assert.equal(ping.version, '3.1.0');
+  assert.equal(ping.version, '3.1.1');
   assert.equal(ping.ytdlp.installed, true);
   assert.equal(ping.ffmpeg.installed, true);
 

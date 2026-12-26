@@ -41,7 +41,7 @@ import {
   uploadBlobToGoogleDrive
 } from '../shared/gdrive-client.js';
 
-const SW_VERSION = '3.1.0';
+const SW_VERSION = '3.1.1';
 const MAX_ITEMS_PER_TAB = 100;
 const DIRECT_OFFSCREEN_MAX_BYTES = 450 * 1024 * 1024; // Stream <= 450MB via verified Offscreen Blob; larger via DNR direct download
 const MAX_BG_DOWNLOADS = 30;

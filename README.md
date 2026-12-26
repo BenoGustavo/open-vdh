@@ -96,7 +96,7 @@ Interface redesenhada do zero com o **OpenVDH Studio Design System** (inspirado 
 
 ### Opção A — Baixar a Release pronta (Recomendada)
 
-1. Acesse a página de [**Releases**](https://github.com/BenoGustavo/open-vdh/releases/latest) e baixe **`open-vdh-v3.1.0.zip`**.
+1. Acesse a página de [**Releases**](https://github.com/BenoGustavo/open-vdh/releases/latest) e baixe **`open-vdh-v3.1.1.zip`**.
 2. Extraia o arquivo ZIP (ele criará uma pasta limpa `open-vdh/`).
 3. Abra `chrome://extensions` (ou `edge://extensions` / `brave://extensions`).
 4. Ative o **Modo do desenvolvedor** (*Developer mode*) no canto superior direito.
@@ -211,7 +211,7 @@ flowchart LR
 
 ```text
 open-vdh/
-├── manifest.json                 # Manifest V3 (v3.1.0)
+├── manifest.json                 # Manifest V3 (v3.1.1)
 ├── background/
 │   └── service-worker.js         # Sniffer, multi-abas, anti-403, proxy same-origin, Companion e Drive OAuth
 ├── offscreen/

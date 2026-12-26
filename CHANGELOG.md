@@ -3,6 +3,32 @@
 Todas as mudanças notáveis do **OpenVDH** estão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/).
 
+## [3.1.1] — 2026-12-26
+
+### Segurança
+- **CLI `quoteArg` e separador `--` (`shared/media-utils.js`)**: adoção de POSIX single-quoting + strip de caracteres de controle, neutralizando injeções `$(...)`, backticks, `$VAR` e flags iniciadas por `-` nos comandos `ffmpeg`/`yt-dlp` copiados.
+- **Proteção contra `postMessage` malicioso e allowlist no Service Worker (`content/page-bridge.js`, `background/service-worker.js`)**: exportação MSE agora exige `requestId` criptográfico ativo, manifestos sintéticos têm limite de tamanho/quantidade por aba e mensagens de páginas web são restritas às ações estritamente permitidas.
+- **Bloqueio de Zip Slip, validação de links `.href` e isolamento de `Authorization` (`shared/zip-builder.js`, `downloader/downloader.js`, `popup/popup.js`, `batch/batch.js`, `shared/gdrive-client.js`)**: normalização segura por segmento contra `..`/drives, validação `http(s)://` antes de atribuir links externos, eliminação de interpolação bruta em `innerHTML` e limpeza/escopo por domínio dos headers capturados ao trocar de origem.
+
+### Corrigido
+- **Motor de mídia, remux e parsers (`downloader/hls-engine.js`, `shared/ts-remuxer.js`, `shared/mp4-muxer.js`, `shared/dash-parser.js`, `shared/media-utils.js`, `offscreen/offscreen.js`)**:
+  - Falha explícita quando `0` segmentos HLS/DASH são baixados (nunca mais salva arquivo de 0 bytes).
+  - Streams MPEG-TS `HEVC + AAC` preservam o `.ts` intacto em vez de descartar silenciosamente o vídeo.
+  - Guarda de OOM acima de `1,5 GB` no remux em memória, evicção de Promises rejeitadas no cache de chaves AES-128/`initSegment` com retry, preservação de áudio WebM em lotes ZIP e liberação determinística de `blobUrl`.
+  - Buffer de `512` bytes antes da validação de magic bytes no offscreen + correção de falsos positivos de MP3 em BOM UTF-16LE / frames ADTS.
+  - Bounds-checking nas tabelas ISO BMFF (`stsz`/`stts`/`ctts`/`stss`/`stco`/`stsc`), scan linear O(N) de `stsc`, herança 3-níveis de `SegmentTemplate` e cálculo de `r="-1"` relativo a `presentationTimeOffset` no DASH.
+  - Correção da guarda `finally` no offscreen ao delegar download direto para stream e preservação de headers vencedores em redirecionamento dentro de lotes ZIP.
+- **Armazenamento, DNR, Google Drive e ciclo de vida de jobs (`background/service-worker.js`, `shared/dnr-rules.js`, `shared/gdrive-client.js`, `popup/popup.js`, `batch/batch.js`, `companion/host.mjs`, `companion/ytdlp.mjs`)**:
+  - Limpeza completa de chaves `syn_*` em fechamento, navegação, limpeza e evicção de abas; partição disjunta de IDs de regras DNR (aba vs. dinâmicas) resistente a reinício do Service Worker.
+  - Desmarcar tudo na galeria permanece desmarcado; troca entre URL e nome de pasta no Google Drive limpa corretamente `gdriveFolderId`; criação concorrente de pastas deduplicada em voo com propagação de `HTTP 401`.
+  - Prevenção de jobs presos em lotes/offscreen, recuperação de abas proxy órfãs na inicialização do SW, ordenação de cancelamento pré-ack e encerramento de subprocessos de probe no `shutdown()` do Companion.
+  - Detecção assíncrona de binários (`yt-dlp`/`ffmpeg`), preservação de `duration: null`, `StringDecoder` UTF-8 nos tails de erro, limite de 16 MB em stdout de probe e progresso ao vivo no upload em lote para o Drive.
+  - Preservação de estatísticas MSE entre iframes e proteção contra nomes reservados do Windows com extensão (ex.: `CON.txt`).
+
+### Performance e Manutenção
+- **Menos reconstruções de DOM e deltas de progresso (`popup/popup.js`, `batch/batch.js`, `offscreen/offscreen.js`, `background/service-worker.js`)**: atualizações de abas em segundo plano não derrubam menus abertos no popup, `batch.js` atualiza `.status-pill` in-place e o offscreen envia apenas deltas `itemStatePatch` com throttle.
+- **Refatoração enxuta (`shared/ui-utils.js`)**: consolidação de helpers de UI/toast/clipboard/badges, reutilização de `normalizeMediaFormat`/`getHostname`/`resolveUrl`/`extractCandidateUrlsFromHtmlText`, remoção de código morto e desacoplamento da contagem fixa de testes Chromium no CI (`34` testes Node + `18` testes Chromium).
+
 ## [3.1.0] — 2026-12-25
 
 ### Adicionado
