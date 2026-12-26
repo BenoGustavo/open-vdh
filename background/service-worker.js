@@ -278,6 +278,16 @@ async function readTabState(tabId) {
   };
 }
 
+async function removeSyntheticKeysFromItems(items) {
+  const keys = (items || []).map((i) => i?.syntheticKey).filter(Boolean);
+  if (keys.length === 0) return;
+  try {
+    await chrome.storage.session.remove(keys);
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
 async function writeTabState(tabId, state) {
   const key = tabStorageKey(tabId);
   state.updatedAt = Date.now();
@@ -342,8 +352,12 @@ async function recordMediaItem(tabId, itemData) {
     const existingIdx = state.items.findIndex((x) => x.url === itemData.url);
     const now = Date.now();
 
+    let replacedSynKey = '';
     if (existingIdx >= 0) {
       const existing = state.items[existingIdx];
+      if (itemData.syntheticKey && existing.syntheticKey && existing.syntheticKey !== itemData.syntheticKey) {
+        replacedSynKey = existing.syntheticKey;
+      }
       state.items[existingIdx] = {
         ...existing,
         size: Math.max(existing.size || 0, itemData.size || 0) || existing.size || itemData.size || null,
@@ -398,8 +412,13 @@ async function recordMediaItem(tabId, itemData) {
 
       state.items.unshift(newItem);
       if (state.items.length > MAX_ITEMS_PER_TAB) {
-        state.items.length = MAX_ITEMS_PER_TAB;
+        const evicted = state.items.splice(MAX_ITEMS_PER_TAB);
+        await removeSyntheticKeysFromItems(evicted);
       }
+    }
+
+    if (replacedSynKey) {
+      await removeSyntheticKeysFromItems([{ syntheticKey: replacedSynKey }]);
     }
 
     await writeTabState(tabId, state);
@@ -598,7 +617,9 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
     }
   }
   try {
-    await chrome.storage.session.remove(tabStorageKey(tabId));
+    const prev = await readTabState(tabId);
+    const synKeys = (prev.items || []).map((i) => i?.syntheticKey).filter(Boolean);
+    await chrome.storage.session.remove([tabStorageKey(tabId), ...synKeys]);
   } catch {
     // ignore
   }
@@ -618,6 +639,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       if (prevBase && prevBase !== newBase) {
         tabHtmlUrls.delete(tabId);
         tabRedirectSources.delete(tabId);
+        await removeSyntheticKeysFromItems(state.items);
         await writeTabState(tabId, {
           tabUrl: changeInfo.url,
           pageTitle: tab?.title || '',
@@ -1980,6 +2002,7 @@ async function clearAllOpenTabsMedia(currentWindowOnly = false) {
     httpTabs.map((tab) =>
       enqueueTabUpdate(tab.id, async () => {
         const prev = await readTabState(tab.id);
+        await removeSyntheticKeysFromItems(prev.items);
         await writeTabState(tab.id, {
           ...prev,
           items: [],
@@ -2157,6 +2180,7 @@ async function handleMessage(message, sender) {
     case 'CLEAR_TAB_MEDIA': {
       await enqueueTabUpdate(message.tabId, async () => {
         const prev = await readTabState(message.tabId);
+        await removeSyntheticKeysFromItems(prev.items);
         await writeTabState(message.tabId, {
           ...prev,
           items: [],
